@@ -1190,6 +1190,10 @@ function empInativar(id) {
       O histórico (saídas, comissões, recibos e folhas fechadas) continua guardado. Dá para reativar depois.</p>
       ${fld('Data da saída', `<input id="inatData" type="date" value="${todayISO()}" class="${inp()}">`)}
       <div class="mt-3">${fld('Motivo (opcional)', `<input id="inatMotivo" placeholder="Ex: pediu demissão" class="${inp()}">`)}</div>
+      <label class="mt-4 flex items-start gap-2 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
+        <input id="inatFora" type="checkbox" class="mt-0.5 w-4 h-4">
+        <span><b>Não entra na folha do mês da saída</b><br><span class="text-xs text-slate-500">Marque se ele não tem nada a receber nesse mês. Se tiver algum lançamento no mês, ele aparece mesmo assim.</span></span>
+      </label>
     `,
     footer: `
       <button class="px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold" onclick="closeModal()">Cancelar</button>
@@ -1202,6 +1206,7 @@ function empInativar(id) {
     e.inativo = true;
     e.inativoDesde = data;
     e.inativoMotivo = motivo;
+    if (document.getElementById('inatFora').checked) e.foraFolhaMesSaida = true; else delete e.foraFolhaMesSaida;
     persist(); closeModal(); renderFuncionarios();
     toast(`${e.name} inativado`, 'success');
   });
@@ -1209,7 +1214,7 @@ function empInativar(id) {
 function empReativar(id) {
   const e = state.employees.find(x=>x.id===id); if (!e) return;
   confirmAction(`Reativar ${e.name}? Volta para a lista de ativos e para a folha.`, () => {
-    delete e.inativo; delete e.inativoDesde; delete e.inativoMotivo;
+    delete e.inativo; delete e.inativoDesde; delete e.inativoMotivo; delete e.foraFolhaMesSaida;
     persist(); renderFuncionarios(); toast(`${e.name} reativado`, 'success');
   });
 }
@@ -2190,10 +2195,19 @@ const empsOrdenados = () => state.employees.filter(e => !e.inativo).sort(cmpNome
 // Funcionário entra na folha de um mês se estava ativo nele ou se teve lançamento no mês
 function empNoMes(e, mes) {
   if (!e.inativo) return true;
-  if (e.inativoDesde && monthKey(e.inativoDesde) >= mes) return true;
   const tem = (arr) => (arr || []).some(x => x.employeeId === e.id && x.data && monthKey(x.data) === mes);
-  return tem(state.saidas) || tem(state.comissoes) || tem(state.bonificacoes) || tem(state.ferias)
+  const temLanc = tem(state.saidas) || tem(state.comissoes) || tem(state.bonificacoes) || tem(state.ferias)
     || (state.pagamentos || []).some(p => p.employeeId === e.id && p.mes === mes && p.status === 'pago');
+  if (temLanc) return true;
+  if (e.inativoDesde) {
+    const mSaida = monthKey(e.inativoDesde);
+    if (mSaida > mes) return true;                       // ainda trabalhava nesse mês
+    if (mSaida === mes) {                                 // mês da saída: só se ainda tem algo a receber
+      if (e.foraFolhaMesSaida) return false;              // marcado "não entra na folha do mês da saída"
+      return salarioFolha(e) > 0;                         // sem salário e sem lançamento → não aparece
+    }
+  }
+  return false;
 }
 const empsDoMes = (mes) => empsTodos().filter(e => empNoMes(e, mes));
 // Formulários: ativos + o funcionário já escolhido (se for inativo), para editar lançamentos antigos sem trocar de pessoa

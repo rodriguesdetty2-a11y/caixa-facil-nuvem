@@ -3408,6 +3408,7 @@ export default function App() {
   const [abastecimentos, setAbastecimentos, abastecimentosLoaded] = useCloudState(chaveUnidade("abastecimentos"), []);
   const [abastConfig, setAbastConfig, abastConfigLoaded] = useCloudState(chaveUnidade("abastecimento_config"), {});
   const [comodatos, setComodatos, comodatosLoaded] = useCloudState(chaveUnidade("comodatos"), []);
+  const [comodatoConf, setComodatoConf] = useCloudState(chaveUnidade("comodato_conferencias"), []);
   const [permissoes, setPermissoes] = useCloudState("permissoes_usuarios", {});
   const [unidadesCaixa, setUnidadesCaixa, unidCaixaLoaded] = useCloudState("caixa_unidades", UNIDADES_CAIXA_PADRAO);
   const [permUnidades, setPermUnidades, permUnidLoaded] = useCloudState("permissoes_unidades", {});
@@ -3661,7 +3662,7 @@ export default function App() {
           <RelatorioVendedores cadastros={cadastros} historico={historico} vendedorInicial={vendedorRelatorio}
             onAbrirDia={(id) => { const f = historico.find((x) => x.id === id); if (f) { setFechamentoVer(f); setAba("ver_fechamento"); } }} />
         )}
-        {aba === "comodato" && <ComodatoTab comodatos={comodatos} setComodatos={setComodatos} empresas={empresas} currentUser={currentUser} cadastros={cadastros} />}
+        {aba === "comodato" && <ComodatoTab comodatos={comodatos} setComodatos={setComodatos} empresas={empresas} currentUser={currentUser} cadastros={cadastros} conferencias={comodatoConf} setConferencias={setComodatoConf} />}
         {aba === "abastecimento" && (
           <AbastecimentoTab motos={motos} setMotos={setMotos} abastecimentos={abastecimentos} setAbastecimentos={setAbastecimentos}
             config={abastConfig} setConfig={setAbastConfig} cadastros={cadastros} currentUser={currentUser} />
@@ -3789,7 +3790,7 @@ export default function App() {
             formas={<ConfigTab formas={formas} setFormas={setFormas} />}
             backup={
           <BackupTab unidadeNome={unidadeAtual.nome}
-            dados={{ vendedores, historico, cadastros, formas, empresas, recibos, motos, abastecimentos, abastecimento_config: abastConfig, comodatos, permissoes_usuarios: permissoes }}
+            dados={{ vendedores, historico, cadastros, formas, empresas, recibos, motos, abastecimentos, abastecimento_config: abastConfig, comodatos, comodato_conferencias: comodatoConf, permissoes_usuarios: permissoes }}
             onImportar={(dados) => {
               if (dados.vendedores) setVendedores(dados.vendedores);
               if (dados.historico) setHistorico(dados.historico);
@@ -3801,6 +3802,7 @@ export default function App() {
               if (dados.abastecimentos) setAbastecimentos(dados.abastecimentos);
               if (dados.abastecimento_config) setAbastConfig(dados.abastecimento_config);
               if (dados.comodatos) setComodatos(dados.comodatos);
+              if (dados.comodato_conferencias) setComodatoConf(dados.comodato_conferencias);
               if (dados.permissoes_usuarios) setPermissoes(dados.permissoes_usuarios);
               alert("✅ Backup importado com sucesso!");
               setAba("entrada");

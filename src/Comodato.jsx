@@ -57,7 +57,7 @@ function vendedorNasObs(obs) {
 }
 const ordemAlfa = (a, b) => String(a.cliente || "").localeCompare(String(b.cliente || ""), "pt-BR", { sensitivity: "base" });
 
-export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [], currentUser, cadastros = [] }) {
+export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [], currentUser, cadastros = [], conferencias = [], setConferencias }) {
   const admin = !!currentUser?.admin;
   const empresa = empresas.find((e) => e.padrao) || empresas[0] || null;
   const hoje = hojeISO();
@@ -118,12 +118,8 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
   };
 
   const whatsapp = (c) => {
-    const tel = soDigitos(c.telefone);
-    if (tel.length < 10) { alert("Cadastre o telefone com DDD para enviar pelo WhatsApp."); return; }
-    const nomeEmp = empresa?.nome || "a empresa";
-    const prazo = c.previsao ? (c.previsao < hoje ? `que venceu em ${dataBR(c.previsao)}` : `com devolução prevista para ${dataBR(c.previsao)}`) : "";
-    const msg = `Olá, ${c.cliente}! Aqui é da ${nomeEmp}.\nPassando para lembrar do comodato de ${fmtQtd(c.pendente)} ${c.unidade} de ${c.produto}, emprestado em ${dataBR(c.dataEmprestimo)}${prazo ? ", " + prazo : ""}.\nQualquer dúvida, estamos à disposição. Obrigado!`;
-    window.open(`https://wa.me/55${tel.replace(/^55(?=\d{10,11}$)/, "")}?text=${encodeURIComponent(msg)}`, "_blank");
+    if (soDigitos(c.telefone).length < 10) { alert("Cadastre o telefone com DDD para enviar pelo WhatsApp."); return; }
+    setModal({ tipo: "whats", id: c.id });
   };
 
   const imprimirLista = (modo) => {
@@ -190,14 +186,15 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
           <div style={{ fontSize: 12, color: "#94A3B8" }}>{contagem.ativo} empréstimo(s) ativo(s){contagem.vencido > 0 && <span style={{ color: "#FCA5A5" }}> · {contagem.vencido} vencido(s)</span>}</div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button style={{ ...btn, background: visao === "vendas" ? "#D97706" : "#1E293B", border: "1px solid #D9770688", fontSize: 14 }} onClick={() => setVisao(visao === "vendas" ? "lista" : "vendas")}>
-            {visao === "vendas" ? "📦 Voltar aos comodatos" : "📊 Relatório de Vendas"}
-          </button>
+          {visao !== "lista" && <button style={{ ...btn, background: "#1E293B", border: "1px solid #475569", fontSize: 14 }} onClick={() => setVisao("lista")}>📦 Voltar aos comodatos</button>}
+          {visao !== "vendas" && <button style={{ ...btn, background: "#1E293B", border: "1px solid #D9770688", fontSize: 14 }} onClick={() => setVisao("vendas")}>📊 Relatório de Vendas</button>}
+          {visao !== "conferencia" && setConferencias && <button style={{ ...btn, background: "#1E293B", border: "1px solid #10B98188", fontSize: 14 }} onClick={() => setVisao("conferencia")}>🧾 Conferência</button>}
           <button style={{ ...btn, background: "#4F46E5", fontSize: 14 }} onClick={() => setModal({ tipo: "form" })}>➕ Novo Empréstimo</button>
         </div>
       </div>
 
       {visao === "vendas" && <RelatorioVendasComodato comodatos={comodatos} empresa={empresa} vendedores={vendedoresUsados} />}
+      {visao === "conferencia" && <ConferenciaComodato comodatos={comodatos} conferencias={conferencias} setConferencias={setConferencias} empresa={empresa} currentUser={currentUser} />}
       {visao === "lista" && <>
 
       {ok && <div style={alertaOk}>{ok}</div>}
@@ -297,7 +294,7 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
                       <button style={{ ...miniBtn, background: "#D97706", padding: "6px 10px" }} onClick={() => setModal({ tipo: "venda", id: c.id })} title="Lançar venda deste cliente">💰 Venda</button>
                       {c.aEntregar > 0 && <button style={{ ...miniBtn, background: "#0891B2", padding: "6px 10px" }} onClick={() => setModal({ tipo: "baixa", id: c.id })} title="Dar baixa no gás entregue">🚚 Baixar gás</button>}
                       {c.status !== "devolvido" && <button style={{ ...miniBtn, background: "#059669", padding: "6px 10px" }} onClick={() => setModal({ tipo: "devolucao", id: c.id })}>↩️ Devolução</button>}
-                      {c.status !== "devolvido" && <button style={{ ...miniBtn, background: "#16A34A" }} onClick={() => whatsapp(c)} title="Lembrete por WhatsApp">💬</button>}
+                      {c.status !== "devolvido" && <button style={{ ...miniBtn, background: "#16A34A" }} onClick={() => whatsapp(c)} title="WhatsApp: pedir relatório de vendas ou lembrete">💬</button>}
                       <button style={{ ...miniBtn, background: "#DC2626" }} onClick={() => imprimirTermo(c)} title="Termo de comodato (imprimir ou baixar PDF)">🖨️</button>
                       <button style={{ ...miniBtn, background: "#2563EB" }} onClick={() => setModal({ tipo: "form", id: c.id })} title="Editar">✏️</button>
                       {admin && <button style={{ ...miniBtn, background: "#7F1D1D" }} onClick={() => excluir(c)} title="Excluir">🗑️</button>}
@@ -318,6 +315,9 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
       {modal?.tipo === "venda" && (
         <FormVenda comodato={comodatos.find((x) => x.id === modal.id)} comodatos={comodatos} setComodatos={setComodatos} currentUser={currentUser}
           onFechar={() => setModal(null)} onSalvo={(m) => { setModal(null); avisar(m); }} />
+      )}
+      {modal?.tipo === "whats" && comStatus.find((x) => x.id === modal.id) && (
+        <FormWhats comodato={comStatus.find((x) => x.id === modal.id)} empresa={empresa} hoje={hoje} onFechar={() => setModal(null)} />
       )}
       {modal?.tipo === "baixa" && (
         <FormBaixa comodato={comodatos.find((x) => x.id === modal.id)} comodatos={comodatos} setComodatos={setComodatos} currentUser={currentUser}
@@ -952,5 +952,296 @@ function FormBaixa({ comodato, comodatos, setComodatos, currentUser, onFechar, o
         </div>
       )}
     </Modal>
+  );
+}
+
+/* ══════ MENSAGENS DE WHATSAPP ══════
+   Modelos com campos que trocam sozinhos: {cliente} {empresa} {produto} {desde} {vendedor} {quantidade} {emprestado}
+   O texto pode ser alterado antes de enviar e salvo como novo padrão (fica salvo neste computador). */
+const MODELOS_WHATS = {
+  relatorio: {
+    nome: "📊 Pedir relatório de vendas",
+    texto: "Olá, {cliente}! Tudo bem? Aqui é da {empresa}.\n\nPor favor, nos envie o *relatório de vendas da {produto}* {desde} para conferirmos.\n\nAssim que conferirmos, o vendedor {vendedor} leva o gás vendido na próxima visita.\n\nObrigado pela parceria! 🙏",
+  },
+  lembrete: {
+    nome: "🔔 Lembrete do comodato",
+    texto: "Olá, {cliente}! Aqui é da {empresa}.\nPassando para lembrar do comodato de {quantidade} de {produto}, emprestado em {emprestado}.\nQualquer dúvida, estamos à disposição. Obrigado!",
+  },
+};
+const chaveModelo = (k) => `caixafacil_comodato_msg_${k}`;
+function modeloSalvo(k) {
+  try { return localStorage.getItem(chaveModelo(k)) || MODELOS_WHATS[k].texto; } catch { return MODELOS_WHATS[k].texto; }
+}
+
+function FormWhats({ comodato, empresa, hoje, onFechar }) {
+  const [tipo, setTipo] = useState("relatorio");
+  const [modelo, setModelo] = useState(() => modeloSalvo("relatorio"));
+  const [aviso, setAviso] = useState("");
+
+  const ultimaVenda = (comodato.vendas || []).reduce((u, v) => (v.data > u ? v.data : u), "");
+  const campos = {
+    cliente: comodato.cliente,
+    empresa: empresa?.nome || "a empresa",
+    produto: (comodato.produto || "").toLowerCase().replace(/^\w/, (x) => x.toUpperCase()),
+    desde: ultimaVenda ? `desde o último relatório (${dataBR(ultimaVenda)})` : `desde ${dataBR(comodato.dataEmprestimo)}`,
+    vendedor: comodato.vendedor ? comodato.vendedor.charAt(0) + comodato.vendedor.slice(1).toLowerCase() : "",
+    quantidade: `${fmtQtd(comodato.pendente ?? comodato.quantidade)} ${comodato.unidade || "un"}`,
+    emprestado: dataBR(comodato.dataEmprestimo) + (comodato.previsao ? (comodato.previsao < hoje ? `, que venceu em ${dataBR(comodato.previsao)}` : `, com devolução prevista para ${dataBR(comodato.previsao)}`) : ""),
+  };
+  const montar = (t) => t.replace(/\{(\w+)\}/g, (m, k) => (k in campos ? campos[k] : m)).replace(/o vendedor\s+leva/g, "nosso vendedor leva");
+  const [texto, setTexto] = useState(() => montar(modelo));
+
+  const trocarTipo = (k) => { setTipo(k); const m = modeloSalvo(k); setModelo(m); setTexto(montar(m)); setAviso(""); };
+  const enviar = () => {
+    const tel = soDigitos(comodato.telefone);
+    window.open(`https://wa.me/55${tel.replace(/^55(?=\d{10,11}$)/, "")}?text=${encodeURIComponent(texto)}`, "_blank");
+    onFechar();
+  };
+  const salvarPadrao = () => {
+    // volta os dados do cliente para os campos {cliente} etc., para servir a todos
+    let t = texto;
+    Object.entries(campos).sort((a, b) => b[1].length - a[1].length).forEach(([k, v]) => { if (v) t = t.split(v).join(`{${k}}`); });
+    try { localStorage.setItem(chaveModelo(tipo), t); } catch {}
+    setModelo(t); setAviso("✅ Salvo como mensagem padrão deste computador.");
+  };
+  const restaurar = () => {
+    try { localStorage.removeItem(chaveModelo(tipo)); } catch {}
+    setModelo(MODELOS_WHATS[tipo].texto); setTexto(montar(MODELOS_WHATS[tipo].texto)); setAviso("↩️ Voltou para a mensagem original.");
+  };
+
+  return (
+    <Modal titulo="💬 Mensagem por WhatsApp" onFechar={onFechar}>
+      <div style={{ fontSize: 13, color: "#CBD5E1", marginBottom: 10 }}>Para: <b>{comodato.cliente}</b> · 📱 {comodato.telefone}</div>
+      <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
+        {Object.entries(MODELOS_WHATS).map(([k, m]) => (
+          <button key={k} onClick={() => trocarTipo(k)} style={{ ...miniBtn, padding: "7px 12px", background: tipo === k ? "#16A34A" : "#1E293B", border: "1px solid #16A34A88" }}>{m.nome}</button>
+        ))}
+      </div>
+      <label style={labelStyle}>Mensagem (pode alterar antes de enviar)</label>
+      <textarea style={{ ...inputStyle, minHeight: 190, resize: "vertical", lineHeight: 1.45 }} value={texto} onChange={(e) => setTexto(e.target.value)} />
+      <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <button style={{ ...miniBtn, background: "#4338CA" }} onClick={salvarPadrao} title="Usar este texto para todos os clientes">💾 Salvar como padrão</button>
+        <button style={{ ...miniBtn, background: "#374151" }} onClick={restaurar}>↩️ Mensagem original</button>
+        {aviso && <span style={{ fontSize: 12, color: "#6EE7B7" }}>{aviso}</span>}
+      </div>
+      <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+        <button style={{ ...btn, background: "#374151", flex: 1 }} onClick={onFechar}>Cancelar</button>
+        <button style={{ ...btn, background: "#16A34A", flex: 2 }} onClick={enviar} disabled={!texto.trim()}>📲 Abrir no WhatsApp</button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ══════ CONFERÊNCIA: EXTRATO × SISTEMA ══════
+   Lançado no sistema (SIAC) + Vendas do comodato no período (gás ainda sem lançar)
+   − Gás baixado no período (vendas de outras datas, que entram no sistema na entrega)
+   = Total calculado.   Diferença = Extrato − Total calculado.
+   Salvo na nuvem em "comodato_conferencias". */
+function calcularConferencia(comodatos, de, ate) {
+  const vendas = [], baixas = [];
+  comodatos.forEach((c) => (c.vendas || []).forEach((v) => {
+    const linha = { cliente: c.cliente, data: v.data, qtd: Number(v.quantidade) || 0, valor: Number(v.valor) || 0, baixaData: v.baixa?.data || "", vendedor: v.baixa?.vendedor || c.vendedor || "" };
+    if (v.data >= de && v.data <= ate) vendas.push(linha);
+    if (v.baixa && v.baixa.data >= de && v.baixa.data <= ate) baixas.push(linha);
+  }));
+  const soma = (l) => ({ qtd: r2(l.reduce((t, x) => t + x.qtd, 0)), valor: r2(l.reduce((t, x) => t + x.valor, 0)) });
+  const ord = (a, b) => (a.data || "").localeCompare(b.data || "") || a.cliente.localeCompare(b.cliente);
+  return { vendas: vendas.sort(ord), baixas: baixas.sort((a, b) => a.baixaData.localeCompare(b.baixaData) || a.cliente.localeCompare(b.cliente)), totVendas: soma(vendas), totBaixas: soma(baixas) };
+}
+function resultadoConferencia(sis, calc, ext) {
+  const total = { qtd: r2(sis.qtd + calc.totVendas.qtd - calc.totBaixas.qtd), valor: r2(sis.valor + calc.totVendas.valor - calc.totBaixas.valor) };
+  const dif = { qtd: r2(ext.qtd - total.qtd), valor: r2(ext.valor - total.valor) };
+  return { total, dif, bate: Math.abs(dif.qtd) < 0.005 && Math.abs(dif.valor) < 0.005 };
+}
+const fmtDif = (n, moeda) => (Math.abs(n) < 0.005 ? (moeda ? fmt(0) : "0") : (n > 0 ? "+" : "−") + (moeda ? fmt(Math.abs(n)) : fmtQtd(Math.abs(n))));
+const txtPeriodo = (de, ate) => (de === ate ? dataBR(de) : `${dataBR(de)} a ${dataBR(ate)}`);
+
+function ConferenciaComodato({ comodatos, conferencias = [], setConferencias, empresa, currentUser }) {
+  const [de, setDe] = useState(hojeISO());
+  const [ate, setAte] = useState(hojeISO());
+  const [extQ, setExtQ] = useState(""); const [extV, setExtV] = useState("");
+  const [sisQ, setSisQ] = useState(""); const [sisV, setSisV] = useState("");
+  const [obs, setObs] = useState("");
+  const [editId, setEditId] = useState(null);
+  const [verDetalhe, setVerDetalhe] = useState(true);
+  const [aviso, setAviso] = useState("");
+
+  const calc = useMemo(() => calcularConferencia(comodatos, de, ate <= de ? de : ate), [comodatos, de, ate]);
+  const sis = { qtd: numBR(sisQ), valor: numBR(sisV) };
+  const ext = { qtd: numBR(extQ), valor: numBR(extV) };
+  const res = resultadoConferencia(sis, calc, ext);
+  const preenchido = extQ !== "" || extV !== "";
+
+  const limpar = () => { setExtQ(""); setExtV(""); setSisQ(""); setSisV(""); setObs(""); setEditId(null); };
+  const campo = (n) => (n ? String(n).replace(".", ",") : "");
+  const salvar = () => {
+    if (!preenchido) return alert("Digite a quantidade e o valor do extrato.");
+    const fim = ate < de ? de : ate;
+    const reg = {
+      id: editId || novoId(), de, ate: fim, extrato: ext, sistema: sis,
+      comodato: calc.totVendas, baixado: calc.totBaixas, total: res.total, diferenca: res.dif, bate: res.bate,
+      obs: obs.trim(), por: currentUser?.nome || "", em: new Date().toISOString(),
+    };
+    setConferencias((prev) => (editId ? prev.map((x) => (x.id === editId ? reg : x)) : [reg, ...(prev || [])]));
+    setAviso(res.bate ? "✅ Conferência salva — está batendo!" : "💾 Conferência salva — com diferença.");
+    limpar();
+  };
+  const abrir = (c) => {
+    setDe(c.de); setAte(c.ate); setExtQ(campo(c.extrato.qtd)); setExtV(campo(c.extrato.valor));
+    setSisQ(campo(c.sistema.qtd)); setSisV(campo(c.sistema.valor)); setObs(c.obs || ""); setEditId(c.id); setAviso("");
+    window.scrollTo?.({ top: 0, behavior: "smooth" });
+  };
+  const excluir = (c) => { if (confirm(`Excluir a conferência de ${txtPeriodo(c.de, c.ate)}?`)) setConferencias((prev) => prev.filter((x) => x.id !== c.id)); };
+
+  const imprimir = (modo) => {
+    const lin = (rot, o, cls = "") => `<tr class="${cls}"><td>${rot}</td><td class="r">${fmtQtd(o.qtd)}</td><td class="r">${fmt(o.valor)}</td></tr>`;
+    const det = (titulo, l, campoData) => !l.length ? "" : `<h2 style="font-size:13px;margin:14px 0 4px">${titulo}</h2>
+      <table><thead><tr><th>Data</th><th>Cliente</th><th>Vendedor</th><th class="r">Qtd</th><th class="r">Valor</th></tr></thead><tbody>
+      ${l.map((x) => `<tr><td>${dataBR(x[campoData])}</td><td>${esc(x.cliente)}</td><td>${esc(x.vendedor || "")}</td><td class="r">${fmtQtd(x.qtd)}</td><td class="r">${fmt(x.valor)}</td></tr>`).join("")}</tbody></table>`;
+    abrirImpressao(`Conferencia Comodato ${txtPeriodo(de, ate)}`, `
+      <h1>🧾 Conferência — Extrato × Sistema</h1>
+      <div class="sub">${esc(empresa?.nome || "")} · Período: <b>${txtPeriodo(de, ate)}</b> · emitido em ${dataBR(hojeISO())} por ${esc(currentUser?.nome || "")}</div>
+      <table style="max-width:520px"><thead><tr><th></th><th class="r">Quantidade</th><th class="r">Valor</th></tr></thead><tbody>
+        ${lin("Lançado no sistema (SIAC)", sis)}
+        ${lin("+ Vendas do comodato (sem lançar)", calc.totVendas)}
+        ${lin("− Gás baixado (de outras datas)", calc.totBaixas)}
+        ${lin("<b>= Total calculado</b>", res.total, "tot")}
+        ${lin("Extrato", ext)}
+      </tbody><tfoot><tr><td>DIFERENÇA (extrato − calculado)</td><td class="r">${fmtDif(res.dif.qtd)}</td><td class="r">${fmtDif(res.dif.valor, true)}</td></tr></tfoot></table>
+      <p style="font-size:14px;font-weight:800;color:${res.bate ? "#047857" : "#b91c1c"}">${res.bate ? "✅ ESTÁ BATENDO" : "⚠️ NÃO ESTÁ BATENDO"}</p>
+      ${obs ? `<p style="font-size:11px">Obs.: ${esc(obs)}</p>` : ""}
+      ${det("+ Vendas do comodato no período", calc.vendas, "data")}
+      ${det("− Gás baixado no período", calc.baixas, "baixaData")}`, { modo });
+  };
+
+  const inp = (v, set, ph) => <input style={{ ...inputStyle, textAlign: "right", fontWeight: 700 }} inputMode="decimal" placeholder={ph} value={v} onChange={(e) => set(e.target.value)} />;
+  const linha = (rot, o, cor, sinal = "", destaque = false) => (
+    <tr style={{ borderTop: destaque ? "2px solid #334155" : "1px solid #1E293B", fontWeight: destaque ? 900 : 600 }}>
+      <td style={{ padding: "8px 10px", color: "#CBD5E1" }}>{rot}</td>
+      <td style={{ padding: "8px 10px", textAlign: "right", color: cor }}>{sinal}{fmtQtd(o.qtd)}</td>
+      <td style={{ padding: "8px 10px", textAlign: "right", color: cor }}>{sinal}{fmt(o.valor)}</td>
+    </tr>
+  );
+  const h = hojeISO();
+  const ontem = new Date(new Date(h + "T12:00:00") - 864e5).toISOString().slice(0, 10);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={card}>
+        <h2 style={cardTitle}>🧾 Conferência — Extrato × Sistema {editId && <span style={{ fontSize: 12, color: "#93C5FD" }}>(editando)</span>}</h2>
+        <div style={{ fontSize: 12, color: "#64748B", marginTop: -8, marginBottom: 12 }}>
+          Sistema + vendas do comodato − gás baixado = calculado. Comparado com o extrato.
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 10, alignItems: "end" }}>
+          <div><label style={labelStyle}>Data (de)</label><input style={inputStyle} type="date" value={de} onChange={(e) => { setDe(e.target.value); if (ate < e.target.value) setAte(e.target.value); }} /></div>
+          <div><label style={labelStyle}>Até</label><input style={inputStyle} type="date" value={ate} onChange={(e) => setAte(e.target.value)} /></div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button style={{ ...miniBtn, background: de === h && ate === h ? "#10B981" : "#1E293B", border: "1px solid #334155", padding: "9px 10px" }} onClick={() => { setDe(h); setAte(h); }}>Hoje</button>
+            <button style={{ ...miniBtn, background: de === ontem && ate === ontem ? "#10B981" : "#1E293B", border: "1px solid #334155", padding: "9px 10px" }} onClick={() => { setDe(ontem); setAte(ontem); }}>Ontem</button>
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(260px,1fr))", gap: 12, marginTop: 14 }}>
+          <div style={{ background: "#0F172A", border: "1px solid #3B82F655", borderRadius: 10, padding: 12 }}>
+            <div style={{ fontSize: 12, fontWeight: 800, color: "#93C5FD", marginBottom: 8 }}>🏦 EXTRATO</div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr", gap: 8 }}>
+              <div><label style={labelStyle}>Quantidade</label>{inp(extQ, setExtQ, "0")}</div>
+              <div><label style={labelStyle}>Valor (R$)</label>{inp(extV, setExtV, "0,00")}</div>
+            </div>
+          </div>
+          <div style={{ background: "#0F172A", border: "1px solid #A855F755", borderRadius: 10, padding: 12 }}>
+            <div style={{ fontSize: 12, fontWeight: 800, color: "#D8B4FE", marginBottom: 8 }}>💻 LANÇADO NO SISTEMA (SIAC)</div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr", gap: 8 }}>
+              <div><label style={labelStyle}>Quantidade</label>{inp(sisQ, setSisQ, "0")}</div>
+              <div><label style={labelStyle}>Valor (R$)</label>{inp(sisV, setSisV, "0,00")}</div>
+            </div>
+          </div>
+        </div>
+
+        <div style={{ overflowX: "auto", marginTop: 14 }}>
+          <table style={{ width: "100%", maxWidth: 640, borderCollapse: "collapse", fontSize: 14 }}>
+            <thead><tr style={{ color: "#94A3B8", fontSize: 11, textTransform: "uppercase" }}><th></th><th style={{ textAlign: "right", padding: "4px 10px" }}>Quantidade</th><th style={{ textAlign: "right", padding: "4px 10px" }}>Valor</th></tr></thead>
+            <tbody>
+              {linha("💻 Lançado no sistema", sis, "#D8B4FE")}
+              {linha(`➕ Vendas do comodato (${calc.vendas.length})`, calc.totVendas, "#FCD34D", "+ ")}
+              {linha(`➖ Gás baixado de outras datas (${calc.baixas.length})`, calc.totBaixas, "#67E8F9", "− ")}
+              {linha("= Total calculado", res.total, "#F1F5F9", "", true)}
+              {linha("🏦 Extrato", ext, "#93C5FD")}
+            </tbody>
+          </table>
+        </div>
+
+        {preenchido && (
+          <div style={{ marginTop: 12, borderRadius: 12, padding: "14px 16px", background: res.bate ? "#052e16" : "#450a0a", border: `2px solid ${res.bate ? "#10B981" : "#EF4444"}` }}>
+            <div style={{ fontSize: 18, fontWeight: 900, color: res.bate ? "#6EE7B7" : "#FCA5A5" }}>{res.bate ? "✅ ESTÁ BATENDO!" : "⚠️ NÃO ESTÁ BATENDO"}</div>
+            {!res.bate && (
+              <div style={{ fontSize: 14, color: "#FECACA", marginTop: 6, lineHeight: 1.6 }}>
+                Diferença: <b>{fmtDif(res.dif.qtd)} gás</b> · <b>{fmtDif(res.dif.valor, true)}</b><br />
+                <span style={{ fontSize: 12, color: "#FCA5A5" }}>
+                  {res.dif.qtd > 0 || res.dif.valor > 0 ? "O extrato tem MAIS do que o calculado — pode ter venda do comodato que não foi lançada." : "O extrato tem MENOS do que o calculado — confira lançamentos e baixas dessa data."}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div style={{ marginTop: 12 }}><label style={labelStyle}>Observação</label><input style={inputStyle} placeholder="Opcional" value={obs} onChange={(e) => setObs(e.target.value)} /></div>
+        <div style={{ display: "flex", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
+          <button style={{ ...btn, background: "#10B981", color: "#000" }} onClick={salvar}>💾 {editId ? "Salvar alteração" : "Salvar conferência"}</button>
+          {(editId || preenchido) && <button style={{ ...btn, background: "#374151" }} onClick={limpar}>Limpar</button>}
+          <button style={{ ...btn, background: "#DC2626" }} onClick={() => imprimir("pdf")}>📄 PDF</button>
+          <button style={{ ...btn, background: "#374151" }} onClick={() => imprimir()}>🖨️ Imprimir</button>
+          {aviso && <span style={{ fontSize: 13, color: "#6EE7B7", alignSelf: "center" }}>{aviso}</span>}
+        </div>
+
+        <label style={{ fontSize: 12, color: "#CBD5E1", display: "flex", gap: 6, alignItems: "center", marginTop: 14, cursor: "pointer" }}>
+          <input type="checkbox" checked={verDetalhe} onChange={(e) => setVerDetalhe(e.target.checked)} /> Mostrar de onde vêm os números
+        </label>
+        {verDetalhe && (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))", gap: 12, marginTop: 10 }}>
+            {[["➕ Vendas do comodato no período", calc.vendas, "data", "#FCD34D", "Nenhuma venda lançada nessa data."], ["➖ Gás baixado no período", calc.baixas, "baixaData", "#67E8F9", "Nenhuma baixa nessa data."]].map(([tit, l, cd, cor, vazio]) => (
+              <div key={tit} style={{ background: "#0F172A", borderRadius: 10, padding: 10, border: "1px solid #1E293B" }}>
+                <div style={{ fontSize: 12, fontWeight: 800, color: cor, marginBottom: 6 }}>{tit}</div>
+                {l.length === 0 ? <div style={{ fontSize: 12, color: "#64748B" }}>{vazio}</div> : l.map((x, i) => (
+                  <div key={i} style={{ display: "flex", gap: 8, fontSize: 12, color: "#CBD5E1", padding: "3px 0", borderTop: i ? "1px solid #1E293B" : "none" }}>
+                    <span style={{ minWidth: 70 }}>{dataBR(x[cd])}</span>
+                    <span style={{ flex: 1 }}>{x.cliente}{cd === "baixaData" && <span style={{ color: "#64748B" }}> · venda de {dataBR(x.data)}</span>}</span>
+                    <b>{fmtQtd(x.qtd)}</b><span style={{ minWidth: 80, textAlign: "right" }}>{fmt(x.valor)}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div style={card}>
+        <h2 style={cardTitle}>📚 Conferências salvas ({conferencias.length})</h2>
+        {conferencias.length === 0 ? <div style={{ color: "#64748B", fontSize: 13 }}>Nenhuma conferência salva ainda.</div> : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 640 }}>
+              <thead><tr style={{ color: "#94A3B8", fontSize: 11, textTransform: "uppercase", textAlign: "left" }}>
+                <th style={{ padding: 6 }}>Data</th><th style={{ padding: 6, textAlign: "right" }}>Extrato</th><th style={{ padding: 6, textAlign: "right" }}>Calculado</th><th style={{ padding: 6, textAlign: "right" }}>Diferença</th><th style={{ padding: 6 }}>Situação</th><th></th>
+              </tr></thead>
+              <tbody>
+                {[...conferencias].sort((a, b) => (b.de || "").localeCompare(a.de || "")).map((c) => (
+                  <tr key={c.id} style={{ borderTop: "1px solid #1E293B", color: "#E2E8F0", background: c.id === editId ? "#1E3A8A55" : undefined }}>
+                    <td style={{ padding: 6 }}><b>{txtPeriodo(c.de, c.ate)}</b><div style={{ fontSize: 10, color: "#64748B" }}>{c.por}{c.obs ? " · " + c.obs : ""}</div></td>
+                    <td style={{ padding: 6, textAlign: "right" }}>{fmtQtd(c.extrato.qtd)} · {fmt(c.extrato.valor)}</td>
+                    <td style={{ padding: 6, textAlign: "right" }}>{fmtQtd(c.total.qtd)} · {fmt(c.total.valor)}</td>
+                    <td style={{ padding: 6, textAlign: "right", color: c.bate ? "#6EE7B7" : "#FCA5A5", fontWeight: 700 }}>{c.bate ? "—" : `${fmtDif(c.diferenca.qtd)} · ${fmtDif(c.diferenca.valor, true)}`}</td>
+                    <td style={{ padding: 6 }}>{c.bate ? <span style={{ color: "#6EE7B7" }}>✅ Batendo</span> : <span style={{ color: "#FCA5A5" }}>⚠️ Diferença</span>}</td>
+                    <td style={{ padding: 6, whiteSpace: "nowrap" }}>
+                      <button style={{ ...miniBtn, background: "#2563EB" }} onClick={() => abrir(c)} title="Abrir / editar">✏️</button>{" "}
+                      <button style={{ ...miniBtn, background: "#7F1D1D" }} onClick={() => excluir(c)} title="Excluir">🗑️</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
