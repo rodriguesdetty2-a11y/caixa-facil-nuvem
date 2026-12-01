@@ -876,6 +876,7 @@ function RelatorioVendasComodato({ comodatos, empresa, vendedores = [] }) {
 function FormBaixa({ comodato, comodatos, setComodatos, currentUser, onFechar, onSalvo }) {
   const pendentes = comodato ? [...vendasAEntregar(comodato)].sort((a, b) => (a.data || "").localeCompare(b.data || "")) : [];
   const [marcadas, setMarcadas] = useState(() => new Set(pendentes.map((v) => v.id)));
+  const [qtds, setQtds] = useState({}); // quantidade a baixar por venda (vazio = tudo)
   const [data, setData] = useState(hojeISO());
   const [vendedor, setVendedor] = useState(comodato?.vendedor || "");
   const [obs, setObs] = useState("");
@@ -884,20 +885,47 @@ function FormBaixa({ comodato, comodatos, setComodatos, currentUser, onFechar, o
   if (!comodato) return null;
 
   const entregues = (comodato.vendas || []).filter((v) => v.baixa).sort((a, b) => (b.baixa.data || "").localeCompare(a.baixa.data || "")).slice(0, 8);
-  const qtdMarcada = r2(pendentes.filter((v) => marcadas.has(v.id)).reduce((s, v) => s + (Number(v.quantidade) || 0), 0));
+  const qtdBaixar = (v) => {
+    const t = qtds[v.id];
+    if (t === undefined || String(t).trim() === "") return Number(v.quantidade) || 0;
+    return Math.min(Number(v.quantidade) || 0, Math.max(0, numBR(t)));
+  };
+  const qtdMarcada = r2(pendentes.filter((v) => marcadas.has(v.id)).reduce((s, v) => s + qtdBaixar(v), 0));
   const alternar = (id) => { const n = new Set(marcadas); n.has(id) ? n.delete(id) : n.add(id); setMarcadas(n); };
 
   const salvar = () => {
     setErro("");
     if (marcadas.size === 0) return setErro("Marque as vendas que tiveram o gás entregue.");
     if (!data) return setErro("Informe a data da entrega.");
+    const zerada = pendentes.find((v) => marcadas.has(v.id) && qtdBaixar(v) <= 0);
+    if (zerada) return setErro(`Informe a quantidade a baixar da venda de ${dataBR(zerada.data)}.`);
     const baixa = { data, vendedor: vendedor.trim().toUpperCase(), obs: obs.trim(), por: currentUser?.nome || "", em: new Date().toISOString() };
-    setComodatos((prev) => prev.map((c) => (c.id === comodato.id ? { ...c, vendas: (c.vendas || []).map((v) => (marcadas.has(v.id) ? { ...v, baixa } : v)) } : c)));
+    // Baixa parcial: a venda é dividida em duas — a parte entregue (com baixa) e o resto (continua a entregar)
+    const novasVendas = (lista) => lista.flatMap((v) => {
+      if (!marcadas.has(v.id) || v.baixa) return [v];
+      const total = Number(v.quantidade) || 0, q = qtdBaixar(v);
+      if (q >= total) return [{ ...v, baixa }];
+      const valorParte = r2((Number(v.valor) || 0) * q / total);
+      return [
+        { ...v, quantidade: r2(total - q), valor: r2((Number(v.valor) || 0) - valorParte) },
+        { ...v, id: novoId(), quantidade: q, valor: valorParte, baixa, origem: v.id },
+      ];
+    });
+    setComodatos((prev) => prev.map((c) => (c.id === comodato.id ? { ...c, vendas: novasVendas(c.vendas || []) } : c)));
     onSalvo(`🚚 Baixa feita: ${fmtQtd(qtdMarcada)} gás entregue(s) para ${comodato.cliente}`);
   };
   const desfazer = (v) => {
     if (!confirm(`Desfazer a baixa da venda de ${dataBR(v.data)} (${fmtQtd(v.quantidade)} gás)? Ela volta para "a entregar".`)) return;
-    setComodatos((prev) => prev.map((c) => (c.id === comodato.id ? { ...c, vendas: (c.vendas || []).map((x) => (x.id === v.id ? (({ baixa, ...resto }) => resto)(x) : x)) } : c)));
+    setComodatos((prev) => prev.map((c) => {
+      if (c.id !== comodato.id) return c;
+      const lista = c.vendas || [];
+      const orig = v.origem ? lista.find((x) => x.id === v.origem && !x.baixa) : null;
+      if (orig) {
+        // era uma baixa parcial: junta de volta na venda original
+        return { ...c, vendas: lista.filter((x) => x.id !== v.id).map((x) => (x.id === orig.id ? { ...x, quantidade: r2((Number(x.quantidade) || 0) + (Number(v.quantidade) || 0)), valor: r2((Number(x.valor) || 0) + (Number(v.valor) || 0)) } : x)) };
+      }
+      return { ...c, vendas: lista.map((x) => (x.id === v.id ? (({ baixa, origem, ...resto }) => resto)(x) : x)) };
+    }));
   };
 
   return (
@@ -910,16 +938,30 @@ function FormBaixa({ comodato, comodatos, setComodatos, currentUser, onFechar, o
         <div style={{ ...alertaOk }}>✅ Não há gás para entregar a este cliente.</div>
       ) : (
         <>
-          <div style={{ ...labelStyle, marginBottom: 6 }}>Marque as vendas entregues</div>
+          <div style={{ ...labelStyle, marginBottom: 6 }}>Marque as vendas entregues <span style={{ textTransform: "none", fontWeight: 400, color: "#64748B" }}>(dá para baixar só uma parte)</span></div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4, marginBottom: 12 }}>
-            {pendentes.map((v) => (
-              <label key={v.id} style={{ display: "flex", alignItems: "center", gap: 10, background: marcadas.has(v.id) ? "#083344" : "#1E293B", border: `1px solid ${marcadas.has(v.id) ? "#0891B2" : "#334155"}`, borderRadius: 8, padding: "8px 10px", cursor: "pointer", fontSize: 13, color: "#F1F5F9" }}>
-                <input type="checkbox" checked={marcadas.has(v.id)} onChange={() => alternar(v.id)} style={{ width: 16, height: 16 }} />
-                <span style={{ minWidth: 80 }}>{dataBR(v.data)}</span>
-                <b style={{ flex: 1 }}>{fmtQtd(v.quantidade)} gás</b>
-                <span style={{ color: "#94A3B8", fontSize: 12 }}>{fmt(v.valor)}</span>
-              </label>
-            ))}
+            {pendentes.map((v) => {
+              const on = marcadas.has(v.id), q = qtdBaixar(v), parcial = on && q < (Number(v.quantidade) || 0);
+              return (
+                <div key={v.id} style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", background: on ? "#083344" : "#1E293B", border: `1px solid ${on ? "#0891B2" : "#334155"}`, borderRadius: 8, padding: "8px 10px", fontSize: 13, color: "#F1F5F9" }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", flex: 1, minWidth: 170 }}>
+                    <input type="checkbox" checked={on} onChange={() => alternar(v.id)} style={{ width: 16, height: 16 }} />
+                    <span style={{ minWidth: 80 }}>{dataBR(v.data)}</span>
+                    <b>{fmtQtd(v.quantidade)} gás</b>
+                    <span style={{ color: "#94A3B8", fontSize: 12 }}>{fmt(v.valor)}</span>
+                  </label>
+                  {on && (
+                    <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "#A5F3FC" }}>
+                      baixar
+                      <input aria-label={`Quantidade a baixar de ${dataBR(v.data)}`} inputMode="decimal" value={qtds[v.id] ?? String(v.quantidade).replace(".", ",")}
+                        onChange={(e) => setQtds({ ...qtds, [v.id]: e.target.value })}
+                        style={{ ...inputStyle, width: 64, padding: "5px 8px", textAlign: "center", fontWeight: 800 }} />
+                      {parcial && <span style={{ color: "#FDBA74" }}>fica {fmtQtd(r2((Number(v.quantidade) || 0) - q))} a entregar</span>}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
             <div><label style={labelStyle}>Data da entrega</label><input style={inputStyle} type="date" value={data} onChange={(e) => setData(e.target.value)} /></div>

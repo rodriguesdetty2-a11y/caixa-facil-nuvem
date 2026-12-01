@@ -680,24 +680,27 @@ function descontosAgregados(employeeId, mes) {
   sds.forEach(s => {
     // Pula APENAS adiantamentos quitados por abate (quinzena/compra), não por "pagamento do mês"
     if (s.tipo === 'adiantamento' && isQuitadoPorAbate(s.id)) return;
-    acc[s.tipo] = (acc[s.tipo]||0) + Number(s.valor||0);
-    acc.total += Number(s.valor||0);
+    acc[s.tipo] = (acc[s.tipo]||0) + cent(s.valor);
+    acc.total += cent(s.valor);
   });
   return acc;
 }
+/* Arredonda para centavos (ex.: 1% de 119.538,50 = 1.195,385 → 1.195,39).
+   Sem isso o meio centavo escondido fazia o líquido sair 520,99 em vez de 521,00. */
+function cent(n) { const v = Number(n) || 0; return Math.round(Number((v * 100).toFixed(4))) / 100; }
 /* Comissões de um funcionário em um mês */
 function comissoesDoMes(employeeId, mes) {
   return (state.comissoes||[]).filter(c => c.employeeId === employeeId && monthKey(c.data) === mes);
 }
 function totalComissoes(employeeId, mes) {
-  return comissoesDoMes(employeeId, mes).reduce((a,c)=>a + Number(c.valor||0), 0);
+  return comissoesDoMes(employeeId, mes).reduce((a,c)=>a + cent(c.valor), 0);
 }
 /* Bonificações de um funcionário em um mês */
 function bonificacoesDoMes(employeeId, mes) {
   return (state.bonificacoes||[]).filter(b => b.employeeId === employeeId && monthKey(b.data) === mes);
 }
 function totalBonificacoes(employeeId, mes) {
-  return bonificacoesDoMes(employeeId, mes).reduce((a,b)=>a + Number(b.valor||0), 0);
+  return bonificacoesDoMes(employeeId, mes).reduce((a,b)=>a + cent(b.valor), 0);
 }
 /* Salário que entra na FOLHA.
    Funcionário marcado "só comissão + bonificação": o salário base fica no cadastro
@@ -709,7 +712,7 @@ function calcLiquido(emp, mes) {
   const d = descontosAgregados(emp.id, mes);
   const c = totalComissoes(emp.id, mes);
   const b = totalBonificacoes(emp.id, mes);
-  return salarioFolha(emp) + c + b - d.total;
+  return cent(salarioFolha(emp) + c + b - d.total);
 }
 function statusPagamento(employeeId, mes) {
   const p = state.pagamentos.find(p => p.employeeId === employeeId && p.mes === mes);
@@ -721,7 +724,7 @@ function setStatusPagamento(employeeId, mes, status) {
   const d   = descontosAgregados(employeeId, mes);
   const com = totalComissoes(employeeId, mes);
   const bon = totalBonificacoes(employeeId, mes);
-  const liq = salarioFolha(emp) + com + bon - d.total;
+  const liq = cent(salarioFolha(emp) + com + bon - d.total);
   const obj = {
     id: idx >= 0 ? state.pagamentos[idx].id : uid(),
     employeeId, mes, status,
@@ -777,7 +780,7 @@ function quitarMesForm(employeeId, mes) {
   const d = descontosAgregados(employeeId, mes);
   const com = totalComissoes(employeeId, mes);
   const bon = totalBonificacoes(employeeId, mes);
-  const liq = salarioFolha(emp) + com + bon - d.total;
+  const liq = cent(salarioFolha(emp) + com + bon - d.total);
 
   const rotuloTipo = (t) => tipoLabel(t);
 
@@ -923,9 +926,9 @@ function renderDashboard() {
   });
   state.saidas.forEach(s => {
     if (monthKey(s.data) === mes) {
-      totalSaidas += Number(s.valor||0);
-      if (s.tipo === 'adiantamento') totalAdto += Number(s.valor||0);
-      if (s.tipo === 'vale_gas')     totalGas  += Number(s.valor||0);
+      totalSaidas += cent(s.valor);
+      if (s.tipo === 'adiantamento') totalAdto += cent(s.valor);
+      if (s.tipo === 'vale_gas')     totalGas  += cent(s.valor);
     }
   });
   const totalPago = totalSaidas + totalLiquidoPago;
@@ -991,7 +994,7 @@ function renderDashboard() {
   }
   const dataLinha = meses.map(m => {
     let totSaidasMes = 0;
-    state.saidas.forEach(s => { if (monthKey(s.data) === m.key) totSaidasMes += Number(s.valor||0); });
+    state.saidas.forEach(s => { if (monthKey(s.data) === m.key) totSaidasMes += cent(s.valor); });
     let totLiqPagoMes = 0;
     empsDoMes(m.key).forEach(e => {
       const liq = calcLiquido(e, m.key);
@@ -1014,7 +1017,7 @@ function renderDashboard() {
   /* ---- Pizza (tipos de saída do mês) ---- */
   const tipos = {};
   state.saidas.filter(s=>monthKey(s.data)===mes).forEach(s => {
-    tipos[s.tipo] = (tipos[s.tipo]||0) + Number(s.valor||0);
+    tipos[s.tipo] = (tipos[s.tipo]||0) + cent(s.valor);
   });
   const tipoLabels = Object.keys(tipos).map(tipoLabel);
   const tipoValues = Object.values(tipos);
@@ -1257,7 +1260,7 @@ function renderFolha() {
       const d = descontosAgregados(e.id, folhaMes);
       const com = totalComissoes(e.id, folhaMes);
       const bon = totalBonificacoes(e.id, folhaMes);
-      const liq = salarioFolha(e) + com + bon - d.total;
+      const liq = cent(salarioFolha(e) + com + bon - d.total);
       const st  = statusPagamento(e.id, folhaMes);
       return { e, d, com, bon, liq, st };
     })
@@ -1299,6 +1302,11 @@ function renderFolha() {
       </label>
     </div>
 
+    <div class="mb-3 rounded-2xl border-2 border-orange-400 bg-orange-50 dark:bg-orange-900/20 px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+      <div class="text-xs font-bold uppercase tracking-wide text-orange-700 dark:text-orange-300">Total da folha${folhaStatus !== 'todos' || q ? ' <span class="normal-case font-normal">(do filtro)</span>' : ''}</div>
+      <div class="text-sm text-slate-600 dark:text-slate-300 font-mono">Salários ${fmtBRL(totals.salario)} + Comissões ${fmtBRL(totals.comissao)} + Bonificações ${fmtBRL(totals.bonus)} =</div>
+      <div id="folhaTotalGeral" class="text-2xl font-black text-orange-600 dark:text-orange-300 font-mono">${fmtBRL(cent(totals.salario + totals.comissao + totals.bonus))}</div>
+    </div>
     <div class="text-xs text-slate-500 dark:text-slate-400 mb-2 italic">Fórmula: Líquido = Salário + Comissões + Bonificações − Descontos (quinzena, PIX/Outros, adiantamento, compras, ausência/férias)</div>
 
     <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
@@ -1310,6 +1318,7 @@ function renderFolha() {
               <th class="text-right font-semibold px-3 py-3">Salário</th>
               <th class="text-right font-semibold px-3 py-3 text-emerald-200">+ Comissão</th>
               <th class="text-right font-semibold px-3 py-3 text-emerald-200">+ Bônus</th>
+              <th class="text-right font-semibold px-3 py-3 text-orange-200">= Total</th>
               <th class="text-right font-semibold px-3 py-3">Quinzena</th>
               <th class="text-right font-semibold px-3 py-3">PIX/Outros</th>
               <th class="text-right font-semibold px-3 py-3">Adiantamento</th>
@@ -1322,7 +1331,7 @@ function renderFolha() {
           </thead>
           <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
             ${rows.length === 0 ? `
-              <tr><td colspan="12" class="text-center py-10 text-slate-500">Nenhum registro para este filtro.</td></tr>
+              <tr><td colspan="13" class="text-center py-10 text-slate-500">Nenhum registro para este filtro.</td></tr>
             ` : rows.map(r => {
               const pixOutros = r.d.pix + r.d.outros;
               const adto      = r.d.adiantamento + r.d.emprestimo + r.d.desconto;
@@ -1341,6 +1350,7 @@ function renderFolha() {
                   : fmtBRL(r.e.salario)}</td>
                 <td class="px-3 py-2.5 text-right font-mono ${r.com ? 'text-emerald-700 dark:text-emerald-300 font-semibold' : ''}">${r.com ? '+ '+fmtBRL(r.com) : '-'}</td>
                 <td class="px-3 py-2.5 text-right font-mono ${r.bon ? 'text-emerald-700 dark:text-emerald-300 font-semibold' : ''}">${r.bon ? '+ '+fmtBRL(r.bon) : '-'}</td>
+                <td class="px-3 py-2.5 text-right font-mono font-semibold text-orange-700 dark:text-orange-300">${fmtBRL(cent(salarioFolha(r.e) + r.com + r.bon))}</td>
                 <td class="px-3 py-2.5 text-right font-mono">${r.d.quinzena ? fmtBRL(r.d.quinzena) : '-'}</td>
                 <td class="px-3 py-2.5 text-right font-mono">${pixOutros ? fmtBRL(pixOutros) : '-'}</td>
                 <td class="px-3 py-2.5 text-right font-mono">${adto ? fmtBRL(adto) : '-'}</td>
@@ -1368,6 +1378,7 @@ function renderFolha() {
               <td class="px-3 py-3 text-right font-mono">${fmtBRL(totals.salario)}</td>
               <td class="px-3 py-3 text-right font-mono ${totals.comissao?'text-emerald-700':''}">${fmtBRL(totals.comissao)}</td>
               <td class="px-3 py-3 text-right font-mono ${totals.bonus?'text-emerald-700':''}">${fmtBRL(totals.bonus)}</td>
+              <td class="px-3 py-3 text-right font-mono text-orange-700 dark:text-orange-300">${fmtBRL(cent(totals.salario + totals.comissao + totals.bonus))}</td>
               <td class="px-3 py-3 text-right font-mono">${fmtBRL(totals.quinzena)}</td>
               <td class="px-3 py-3 text-right font-mono">${fmtBRL(totals.pix)}</td>
               <td class="px-3 py-3 text-right font-mono">${fmtBRL(totals.adiantamento)}</td>
@@ -1438,7 +1449,7 @@ function renderSaidas() {
       return saidasQuitacao === 'em_aberto' ? !isQuitado(s.id) : isQuitado(s.id);
     })
     .sort((a,b) => b.data.localeCompare(a.data));
-  const totalMes = lista.reduce((a,s)=>a+Number(s.valor||0),0);
+  const totalMes = lista.reduce((a,s)=>a+cent(s.valor),0);
 
   // Contadores para os chips (baseados no mês selecionado)
   const doMes = state.saidas.filter(s => monthKey(s.data) === saidasMes)
@@ -1453,10 +1464,10 @@ function renderSaidas() {
     pix:           doMes.filter(s => s.tipo === 'pix').length,
     ausencia:      doMes.filter(s => s.tipo === 'ausencia').length,
   };
-  const valorAbertosMes = abertosMes.reduce((a,s)=>a+Number(s.valor||0),0);
+  const valorAbertosMes = abertosMes.reduce((a,s)=>a+cent(s.valor),0);
   // Total geral de adiantamentos em aberto (todos os meses, todos os funcionários)
   const abertosTotal = state.saidas.filter(s => s.tipo === 'adiantamento' && !isQuitado(s.id));
-  const valorAbertosTotal = abertosTotal.reduce((a,s)=>a+Number(s.valor||0),0);
+  const valorAbertosTotal = abertosTotal.reduce((a,s)=>a+cent(s.valor),0);
 
   const activePreset =
     saidasTipo === 'todos' && saidasQuitacao === 'todos' ? 'todos' :
@@ -1939,7 +1950,7 @@ function gerarReciboPagamento(empId, mes) {
   const d   = descontosAgregados(empId, mes);
   const com = totalComissoes(empId, mes);
   const bon = totalBonificacoes(empId, mes);
-  const liq = salarioFolha(emp) + com + bon - d.total;
+  const liq = cent(salarioFolha(emp) + com + bon - d.total);
 
   const body = emp.soComissao ? [] : [['Salário base', '+ ' + fmtBRL(emp.salario)]];
   if (com)              body.push(['Comissões', '+ ' + fmtBRL(com)]);
@@ -2001,8 +2012,8 @@ function gerarReciboSaida(saidaId) {
     .map(aid => state.saidas.find(x=>x.id===aid))
     .filter(Boolean)
     .sort((a,b) => a.data.localeCompare(b.data));
-  const totalAbatido = adiantamentosAbatidos.reduce((a,x)=>a+Number(x.valor||0),0);
-  const valorPagoHoje = Math.max(0, Number(s.valor||0) - totalAbatido);
+  const totalAbatido = adiantamentosAbatidos.reduce((a,x)=>a+cent(x.valor),0);
+  const valorPagoHoje = Math.max(0, cent(s.valor) - totalAbatido);
   const temAbatimento = adiantamentosAbatidos.length > 0;
 
   const builder = (doc, y0, via) => {
@@ -2236,8 +2247,8 @@ const TIPOS_REGRA = [
 ];
 
 function renderExtras() {
-  const totalCom = state.comissoes.filter(c => monthKey(c.data) === extrasMes).reduce((a,c)=>a+Number(c.valor||0),0);
-  const totalBon = state.bonificacoes.filter(b => monthKey(b.data) === extrasMes).reduce((a,b)=>a+Number(b.valor||0),0);
+  const totalCom = state.comissoes.filter(c => monthKey(c.data) === extrasMes).reduce((a,c)=>a+cent(c.valor),0);
+  const totalBon = state.bonificacoes.filter(b => monthKey(b.data) === extrasMes).reduce((a,b)=>a+cent(b.valor),0);
 
   document.getElementById('page').innerHTML = `
     <div class="grid grid-cols-2 gap-3 mb-5">
@@ -2310,7 +2321,7 @@ function renderComissoesList() {
     .filter(c => monthKey(c.data) === extrasMes)
     .filter(c => extrasFunc === 'todos' || c.employeeId === extrasFunc)
     .sort((a,b) => b.data.localeCompare(a.data));
-  const total = lista.reduce((a,c)=>a+Number(c.valor||0),0);
+  const total = lista.reduce((a,c)=>a+cent(c.valor),0);
   if (lista.length === 0) return `<div class="text-center py-10 text-slate-500"><i data-lucide="trending-up" class="w-10 h-10 mx-auto"></i><p class="mt-2">Nenhuma comissão lançada neste filtro.</p></div>`;
   return `
     <div class="px-2 py-2 mb-3 text-sm flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
@@ -2482,7 +2493,7 @@ function comissaoForm(id=null) {
       v = b * p / 100;
     }
     const prev = document.getElementById('cmPreview');
-    if (prev) prev.textContent = fmtBRL(v);
+    if (prev) prev.textContent = fmtBRL(cent(v));
   };
 
   const coletarRegras = () => {
@@ -2582,8 +2593,8 @@ function comissaoForm(id=null) {
     let valor = 0, qtd, vu, base, perc, regras;
     if (tipo === 'combinada') {
       coletarRegras();
-      regras = regrasState.map(r => ({ ...r, valor: calcValorRegra(r) }));
-      valor = regras.reduce((a,r)=>a + r.valor, 0);
+      regras = regrasState.map(r => ({ ...r, valor: cent(calcValorRegra(r)) }));
+      valor = cent(regras.reduce((a,r)=>a + r.valor, 0));
     } else if (tipo === 'quantidade') {
       qtd = Number(document.getElementById('cmQtd').value)||0;
       vu  = Number(document.getElementById('cmVu').value)||0;
@@ -2593,6 +2604,7 @@ function comissaoForm(id=null) {
       perc = Number(document.getElementById('cmPerc').value)||0;
       valor = base * perc / 100;
     }
+    valor = cent(valor);
     if (valor <= 0) { toast('Valor da comissão precisa ser maior que zero','error'); return; }
     const hoje = new Date(todayISO()), dataLan = new Date(dataForm.data);
     const diffDias = Math.round((dataLan - hoje) / (1000*60*60*24));
@@ -2626,7 +2638,7 @@ function renderBonificacoesList() {
     .filter(b => monthKey(b.data) === extrasMes)
     .filter(b => extrasFunc === 'todos' || b.employeeId === extrasFunc)
     .sort((a,b) => b.data.localeCompare(a.data));
-  const total = lista.reduce((a,b)=>a+Number(b.valor||0),0);
+  const total = lista.reduce((a,b)=>a+cent(b.valor),0);
   if (lista.length === 0) return `<div class="text-center py-10 text-slate-500"><i data-lucide="gift" class="w-10 h-10 mx-auto"></i><p class="mt-2">Nenhuma bonificação lançada neste filtro.</p></div>`;
   return `
     <div class="px-2 py-2 mb-3 text-sm flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
@@ -2832,11 +2844,11 @@ function gerarReciboGanhos(empId, mes, comDescontos = true) {
   if (coms.length === 0 && bons.length === 0) {
     return toast('Sem comissões ou bonificações neste mês para este funcionário','warn');
   }
-  const totalCom = coms.reduce((a,c)=>a+Number(c.valor||0),0);
-  const totalBon = bons.reduce((a,b)=>a+Number(b.valor||0),0);
-  const totalGanhos = totalCom + totalBon;
-  const totalDescontos = comDescontos ? d.total : 0;
-  const liquido = totalGanhos - totalDescontos;
+  const totalCom = coms.reduce((a,c)=>a+cent(c.valor),0);
+  const totalBon = bons.reduce((a,b)=>a+cent(b.valor),0);
+  const totalGanhos = cent(totalCom + totalBon);
+  const totalDescontos = comDescontos ? cent(d.total) : 0;
+  const liquido = cent(totalGanhos - totalDescontos);
 
   // Linhas de ganhos
   const body = [];
@@ -4040,9 +4052,9 @@ function renderCheques() {
     quitado:  state.cheques.filter(c => chequeStatus(c) === 'quitado').length,
   };
   const totais = {
-    em_posse: state.cheques.filter(c => chequeStatus(c) === 'em_posse').reduce((a,c)=>a+Number(c.valor||0),0),
-    entregue: state.cheques.filter(c => chequeStatus(c) === 'entregue').reduce((a,c)=>a+Number(c.valor||0),0),
-    quitado:  state.cheques.filter(c => chequeStatus(c) === 'quitado').reduce((a,c)=>a+Number(c.valor||0),0),
+    em_posse: state.cheques.filter(c => chequeStatus(c) === 'em_posse').reduce((a,c)=>a+cent(c.valor),0),
+    entregue: state.cheques.filter(c => chequeStatus(c) === 'entregue').reduce((a,c)=>a+cent(c.valor),0),
+    quitado:  state.cheques.filter(c => chequeStatus(c) === 'quitado').reduce((a,c)=>a+cent(c.valor),0),
   };
 
   const chip = (val, label, count, valor, tone) => {
@@ -4937,8 +4949,8 @@ function calcResumoMes(mes) {
   });
   state.saidas.forEach(s => {
     if (monthKey(s.data) === mes) {
-      totalSaidas += Number(s.valor||0);
-      porTipo[s.tipo] = (porTipo[s.tipo]||0) + Number(s.valor||0);
+      totalSaidas += cent(s.valor);
+      porTipo[s.tipo] = (porTipo[s.tipo]||0) + cent(s.valor);
     }
   });
   return {
@@ -5185,7 +5197,7 @@ function relSaidasPDF(tipoBase) {
       const e = state.employees.find(x=>x.id===s.employeeId);
       return [fmtDate(s.data), e?.name||'-', tipoLabel(s.tipo), fmtBRL(s.valor), s.obs||''];
     }),
-    foot: [['','','Total', fmtBRL(rows.reduce((a,s)=>a+Number(s.valor||0),0)), '']],
+    foot: [['','','Total', fmtBRL(rows.reduce((a,s)=>a+cent(s.valor),0)), '']],
     theme: 'striped', headStyles: { fillColor: [15,61,46] }, footStyles: { fillColor: [255,122,26], textColor: 255 }, styles: { fontSize: 9 }
   });
   reciboFooter(doc); doc.save(`relatorio-${tipoBase}-${todayISO()}.pdf`);
@@ -5215,13 +5227,14 @@ function exportarFolhaPDF() {
     const bon = totalBonificacoes(e.id, folhaMes);
     const adto = d.adiantamento + d.emprestimo + d.desconto;
     const compras = d.vale_gas + d.compra_produto;
-    const liq = salarioFolha(e) + com + bon - d.total;
+    const liq = cent(salarioFolha(e) + com + bon - d.total);
     const st  = statusPagamento(e.id, folhaMes);
     return [
       e.name,
       e.soComissao ? 'só comissão' : fmtBRL(e.salario),
       com ? '+ '+fmtBRL(com) : '-',
       bon ? '+ '+fmtBRL(bon) : '-',
+      fmtBRL(cent(salarioFolha(e) + com + bon)),
       d.quinzena ? fmtBRL(d.quinzena) : '-',
       (d.pix+d.outros) ? fmtBRL(d.pix+d.outros) : '-',
       adto ? fmtBRL(adto) : '-',
@@ -5248,12 +5261,13 @@ function exportarFolhaPDF() {
   }, { salario:0, com:0, bon:0, quinzena:0, pix:0, adto:0, compras:0, ausencia:0, liq:0 });
   doc.autoTable({
     startY: 50,
-    head: [['Funcionário','Salário','+ Comissão','+ Bônus','Quinzena','PIX/Outros','Adiantamento','Compras','Ausência/Férias','Líquido','Status']],
+    head: [['Funcionário','Salário','+ Comissão','+ Bônus','= Total','Quinzena','PIX/Outros','Adiantamento','Compras','Ausência/Férias','Líquido','Status']],
     body: rows,
     foot: [['TOTAIS',
       fmtBRL(tot.salario),
       tot.com ? '+ '+fmtBRL(tot.com) : '-',
       tot.bon ? '+ '+fmtBRL(tot.bon) : '-',
+      fmtBRL(cent(tot.salario + tot.com + tot.bon)),
       fmtBRL(tot.quinzena),
       fmtBRL(tot.pix),
       fmtBRL(tot.adto),
@@ -5272,9 +5286,24 @@ function exportarFolhaPDF() {
       0: { cellWidth: 55 },
       1: { halign: 'right' }, 2: { halign: 'right' }, 3: { halign: 'right' },
       4: { halign: 'right' }, 5: { halign: 'right' }, 6: { halign: 'right' },
-      7: { halign: 'right' }, 8: { halign: 'right' }, 9: { halign: 'right' }
+      7: { halign: 'right' }, 8: { halign: 'right' }, 9: { halign: 'right' }, 10: { halign: 'right' },
+      4: { halign: 'right', fontStyle: 'bold', textColor: [194,65,12] }
     }
   });
+  // Quadro do TOTAL DA FOLHA
+  const totalFolha = cent(tot.salario + tot.com + tot.bon);
+  let yT = (doc.lastAutoTable?.finalY || 60) + 8;
+  if (yT > doc.internal.pageSize.getHeight() - 30) { doc.addPage(); yT = 20; }
+  const pw = doc.internal.pageSize.getWidth();
+  doc.setDrawColor(255,122,26); doc.setFillColor(255,247,237); doc.setLineWidth(0.6);
+  doc.roundedRect(8, yT, pw - 16, 16, 2, 2, 'FD');
+  doc.setFont('helvetica','bold'); doc.setFontSize(9); doc.setTextColor(154,52,18);
+  doc.text('TOTAL DA FOLHA', 12, yT + 6.5);
+  doc.setFont('helvetica','normal'); doc.setFontSize(8.5); doc.setTextColor(60,60,60);
+  doc.text(`Salários ${fmtBRL(tot.salario)}  +  Comissões ${fmtBRL(tot.com)}  +  Bonificações ${fmtBRL(tot.bon)}`, 12, yT + 12);
+  doc.setFont('helvetica','bold'); doc.setFontSize(15); doc.setTextColor(234,88,12);
+  doc.text(fmtBRL(totalFolha), pw - 12, yT + 10.5, { align: 'right' });
+  doc.setTextColor(0,0,0);
   reciboFooter(doc); doc.save(`folha-${folhaMes}.pdf`);
 }
 function exportarFolhaXLSX() {
@@ -5282,12 +5311,13 @@ function exportarFolhaXLSX() {
     const d   = descontosAgregados(e.id, folhaMes);
     const com = totalComissoes(e.id, folhaMes);
     const bon = totalBonificacoes(e.id, folhaMes);
-    const liq = salarioFolha(e) + com + bon - d.total;
+    const liq = cent(salarioFolha(e) + com + bon - d.total);
     return {
       Funcionário: e.name, Cargo: e.cargo||'',
       Salário: salarioFolha(e),
       'Comissão': com,
       'Bônus': bon,
+      'Total (Sal+Com+Bôn)': cent(salarioFolha(e) + com + bon),
       Quinzena: d.quinzena,
       'PIX/Outros': d.pix + d.outros,
       Adiantamento: d.adiantamento + d.emprestimo + d.desconto,
