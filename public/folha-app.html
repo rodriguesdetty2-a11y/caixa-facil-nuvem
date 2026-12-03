@@ -3697,8 +3697,8 @@ function renderEscala() {
         <button onclick="escGruposForm()" class="px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="users" class="w-4 h-4"></i> Grupos</button>
         <button onclick="escGerarAuto()" class="px-3 py-2 rounded-lg bg-brand-700 hover:bg-brand-800 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="wand-2" class="w-4 h-4"></i> Gerar folgas automático</button>
         <button onclick="escConfig()" class="px-3 py-2 rounded-lg bg-slate-600 hover:bg-slate-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="settings" class="w-4 h-4"></i> Configurar</button>
-        <button onclick="escPDF('semana')" class="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="printer" class="w-4 h-4"></i> Semana</button>
-        <button onclick="escPDF('mes')" class="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="calendar-days" class="w-4 h-4"></i> Mês</button>
+        <button onclick="escPDFEscolher('semana')" class="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="printer" class="w-4 h-4"></i> PDF Semana</button>
+        <button onclick="escPDFEscolher('mes')" class="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="calendar-days" class="w-4 h-4"></i> PDF Mês</button>
       </div>
     </div>
 
@@ -3865,7 +3865,63 @@ function escConfig() {
   });
 }
 
-function escPDF(tipo) {
+/* Antes de gerar o PDF: escolher semana/mês e quais grupos (ou todos) */
+function escPDFEscolher(tipo) {
+  const todos = escEmps(escalaSemana);
+  const grupos = Array.from(new Set(todos.map(grupoDe))).sort((a, b) => (a ? 0 : 1) - (b ? 0 : 1) || a.localeCompare(b));
+  const marcado = (g) => escGrupo === 'todos' || escGrupo === g;
+  openModal({
+    title: 'Gerar PDF da escala',
+    body: `
+      <div class="mb-4">
+        <div class="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-2">Período</div>
+        <div class="flex gap-2">
+          <label class="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"><input type="radio" name="escPdfTipo" value="semana" ${tipo !== 'mes' ? 'checked' : ''}> 🗓️ Semana</label>
+          <label class="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"><input type="radio" name="escPdfTipo" value="mes" ${tipo === 'mes' ? 'checked' : ''}> 📅 Mês inteiro</label>
+        </div>
+      </div>
+      <div class="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-2">Quem entra no PDF</div>
+      <label class="flex items-center gap-2 px-3 py-2 mb-2 rounded-lg bg-violet-50 dark:bg-violet-900/30 border border-violet-300 dark:border-violet-700 cursor-pointer font-semibold">
+        <input type="checkbox" id="escPdfTodos" class="w-4 h-4" ${escGrupo === 'todos' ? 'checked' : ''}> Todos os grupos (${todos.length} pessoas)
+      </label>
+      <div class="flex flex-col gap-1.5">
+        ${grupos.map(g => `<label class="flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer">
+          <input type="checkbox" class="escPdfGrp w-4 h-4" value="${escape(g)}" ${marcado(g) ? 'checked' : ''}>
+          <span class="flex-1">${escape(grupoNome(g))}</span><span class="text-xs text-slate-500">${todos.filter(e => grupoDe(e) === g).length} pessoa(s)</span>
+        </label>`).join('')}
+      </div>
+      <label class="mt-3 flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300 cursor-pointer">
+        <input type="checkbox" id="escPdfSeparar" class="w-4 h-4" checked> Separar por grupo (com "Trabalhando" de cada grupo)
+      </label>
+    `,
+    footer: `<span id="escPdfQtd" class="text-sm text-slate-500 mr-auto"></span>
+      <button class="px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold" onclick="closeModal()">Cancelar</button>
+      <button id="escPdfOk" class="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="file-down" class="w-4 h-4"></i> Gerar PDF</button>`
+  });
+  const chks = () => Array.from(document.querySelectorAll('.escPdfGrp'));
+  const conta = () => {
+    const sel = chks().filter(c => c.checked).map(c => c.value);
+    document.getElementById('escPdfTodos').checked = sel.length === chks().length;
+    const n = todos.filter(e => sel.includes(grupoDe(e))).length;
+    document.getElementById('escPdfQtd').textContent = `${sel.length} grupo(s) · ${n} pessoa(s)`;
+  };
+  document.getElementById('escPdfTodos').addEventListener('change', (ev) => { chks().forEach(c => c.checked = ev.target.checked); conta(); });
+  chks().forEach(c => c.addEventListener('change', conta));
+  conta();
+  document.getElementById('escPdfOk').addEventListener('click', () => {
+    const sel = chks().filter(c => c.checked).map(c => c.value);
+    if (!sel.length) { toast('Marque pelo menos um grupo', 'error'); return; }
+    const t = document.querySelector('input[name="escPdfTipo"]:checked')?.value || 'semana';
+    const separar = document.getElementById('escPdfSeparar').checked;
+    closeModal();
+    escPDF(t, sel.length === chks().length ? null : sel, separar);
+  });
+  if (window.lucide) lucide.createIcons();
+}
+
+/* grupos: null = todos · array = só esses grupos */
+function escPDF(tipo, grupos, separarGrupos = true) {
+  if (grupos === undefined) grupos = escGrupo === 'todos' ? null : [escGrupo];
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation: 'landscape' });
   const cfg = escalaCfg().config;
@@ -3881,9 +3937,9 @@ function escPDF(tipo) {
     titulo = `ESCALA 5x2 · SEMANA ${fmtDate(dias[0])} A ${fmtDate(dias[6])}`;
   }
   const todosPdf = escEmps(dias[0]);
-  const emps = (escGrupo === 'todos' ? todosPdf : todosPdf.filter(e => grupoDe(e) === escGrupo))
-    .sort((a, b) => grupoDe(a).localeCompare(grupoDe(b)) || cmpNome(a, b));
-  if (escGrupo !== 'todos') titulo += ' · ' + grupoNome(escGrupo);
+  const emps = (!grupos ? todosPdf : todosPdf.filter(e => grupos.includes(grupoDe(e))))
+    .sort((a, b) => (grupoDe(a) ? 0 : 1) - (grupoDe(b) ? 0 : 1) || grupoDe(a).localeCompare(grupoDe(b)) || cmpNome(a, b));
+  if (grupos) titulo += ' · ' + grupos.map(grupoNome).join(' + ');
   const sig = { T: tipo === 'mes' ? 'T' : 'Trabalha', F: 'FOLGA', X: '-', FE: 'FÉRIAS', I: '' };
   const sigMes = { T: 'T', F: 'F', X: '-', FE: 'FE', I: '' };
   const mapa = tipo === 'mes' ? sigMes : sig;
@@ -3891,7 +3947,7 @@ function escPDF(tipo) {
   const head = [['Funcionário', ...dias.map(iso => tipo === 'mes' ? `${DIAS_CURTO[escParse(iso).getDay()][0]}\n${iso.slice(8)}` : `${DIAS_CURTO[escParse(iso).getDay()]} ${fmtDate(iso).slice(0,5)}`)]];
   const body = [];
   const gruposPdf = Array.from(new Set(emps.map(grupoDe)));
-  const separar = escGrupo === 'todos' && gruposPdf.length > 1;
+  const separar = separarGrupos && gruposPdf.length > 1;
   gruposPdf.forEach(g => {
     const lista = emps.filter(e => grupoDe(e) === g);
     if (separar) body.push([{ content: grupoNome(g) + ` (${lista.length})`, colSpan: dias.length + 1, styles: { fillColor: [237, 233, 254], fontStyle: 'bold', halign: 'left' } }]);
@@ -3919,7 +3975,7 @@ function escPDF(tipo) {
   const hs = [cfg.horarioSemana && `Seg a sex: ${cfg.horarioSemana}`, cfg.horarioSabado && `Sábado: ${cfg.horarioSabado}`, cfg.horarioDomingo && `Domingo: ${cfg.horarioDomingo}`].filter(Boolean).join('   ·   ');
   doc.text((tipo === 'mes' ? 'T = trabalha   F = folga   FE = férias   - = fechado' : '') + (hs ? (tipo === 'mes' ? '      ' : '') + 'Horários: ' + hs : ''), 8, yFim);
   reciboFooter(doc);
-  doc.save(`escala-${tipo}-${dias[0]}${escGrupo !== 'todos' ? '-' + slug(grupoNome(escGrupo)) : ''}.pdf`);
+  doc.save(`escala-${tipo}-${dias[0]}${grupos ? '-' + grupos.map(g => slug(grupoNome(g))).join('-') : '-todos'}.pdf`);
 }
 
 function escGruposForm() {
@@ -3973,6 +4029,7 @@ function escGruposForm() {
     toast('Grupos salvos', 'success');
   });
 }
+window.escPDFEscolher = escPDFEscolher;
 window.escGruposForm = escGruposForm;
 window.escClicar = escClicar;
 window.escGerarAuto = escGerarAuto;
