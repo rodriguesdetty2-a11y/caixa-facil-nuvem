@@ -12,6 +12,7 @@ import {
   mudarSenha,
   removerConferente,
 } from "./auth";
+import { lerValor, valorParaInput, novoId, alertaErro } from "./ui";
 import FolhaModulo from "./Folha";
 import RecibosTab from "./Recibos";
 import RelatorioVendedores from "./RelatorioVendedores";
@@ -1243,14 +1244,151 @@ function PrestaContasTab({ vendedores, setVendedores, formas, cadastros, current
 /* ══════════════════════════════════════
    ABA 3 — RESUMO GERAL
 ══════════════════════════════════════ */
-function ResumoTab({ vendedores, formas, conferentesLista }) {
+/* ══════ DESPESAS DO CAIXA ══════
+   Dinheiro que sai do caixa no dia (combustível, lanche, pagamento...).
+   Não é de vendedor nenhum: entra no GERAL — Total entregue − Despesas = Saldo do caixa.
+   Ficam em "despesas_dia" até Fechar o Dia; aí vão junto para o histórico. */
+const CATEGORIAS_DESPESA = ["COMBUSTÍVEL", "ALIMENTAÇÃO", "MANUTENÇÃO", "PAGAMENTO", "MATERIAL", "OUTROS"];
+const somaDespesas = (lista) => r2((lista || []).reduce((s, d) => s + (Number(d.valor) || 0), 0));
+const despesasPorForma = (lista) => (lista || []).reduce((acc, d) => { acc[d.forma] = r2((acc[d.forma] || 0) + (Number(d.valor) || 0)); return acc; }, {});
+
+function DespesasCaixaCard({ despesas = [], setDespesas, formas, currentUser }) {
+  const formaPadrao = (formas.find((f) => f.key === "dinheiro") || formas[0] || {}).key || "dinheiro";
+  const vazio = { descricao: "", categoria: "", valor: "", forma: formaPadrao, obs: "" };
+  const [form, setForm] = useState(vazio);
+  const [editId, setEditId] = useState(null);
+  const [erro, setErro] = useState("");
+  const categorias = [...new Set([...CATEGORIAS_DESPESA, ...despesas.map((d) => d.categoria).filter(Boolean)])];
+  const total = somaDespesas(despesas);
+  const porForma = despesasPorForma(despesas);
+  const nomeForma = (k) => { const f = formas.find((x) => x.key === k); return f ? `${f.icon} ${f.label}` : k; };
+
+  const salvar = () => {
+    setErro("");
+    const valor = r2(lerValor(form.valor));
+    if (!form.descricao.trim()) return setErro("Diga com o que foi a despesa.");
+    if (!(valor > 0)) return setErro("Informe o valor da despesa.");
+    const d = { descricao: form.descricao.trim().toUpperCase(), categoria: (form.categoria || "").trim().toUpperCase(), valor, forma: form.forma || formaPadrao, obs: form.obs.trim() };
+    if (editId) setDespesas((prev) => prev.map((x) => (x.id === editId ? { ...x, ...d, editadoPor: currentUser?.nome || "" } : x)));
+    else setDespesas((prev) => [...(prev || []), { id: novoId(), ...d, por: currentUser?.nome || "", em: new Date().toISOString() }]);
+    setForm(vazio); setEditId(null);
+  };
+  const editar = (d) => { setEditId(d.id); setForm({ descricao: d.descricao, categoria: d.categoria || "", valor: valorParaInput(d.valor), forma: d.forma, obs: d.obs || "" }); setErro(""); };
+  const excluir = (d) => { if (confirm(`Excluir a despesa "${d.descricao}" de ${fmt(d.valor)}?`)) { setDespesas((prev) => prev.filter((x) => x.id !== d.id)); if (editId === d.id) { setEditId(null); setForm(vazio); } } };
+  const campo = (k) => ({ value: form[k], onChange: (e) => setForm((f) => ({ ...f, [k]: e.target.value })) });
+
+  return (
+    <div style={{ ...card, border: "1px solid #EF444455" }}>
+      <h2 style={cardTitle}>💸 Despesas do Caixa {editId && <span style={{ fontSize: 12, color: "#93C5FD" }}>(editando)</span>}</h2>
+      <div style={{ fontSize: 12, color: "#64748B", marginTop: -8, marginBottom: 14 }}>
+        O que saiu do caixa hoje e não é de nenhum vendedor. Entra no geral: <b>Entregue − Despesas = Saldo do caixa</b>.
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 10, alignItems: "end" }}>
+        <div style={{ gridColumn: "span 2", minWidth: 0 }}><label style={labelStyle}>Com o quê? *</label><input style={inputStyle} placeholder="Ex: Gasolina da moto, lanche..." {...campo("descricao")} /></div>
+        <div>
+          <label style={labelStyle}>Categoria</label>
+          <input style={inputStyle} list="cat-despesa" placeholder="Escolha ou digite" {...campo("categoria")} />
+          <datalist id="cat-despesa">{categorias.map((c) => <option key={c} value={c} />)}</datalist>
+        </div>
+        <div><label style={labelStyle}>Valor (R$) *</label><input style={{ ...inputStyle, fontWeight: 800, color: "#FCA5A5" }} inputMode="decimal" placeholder="0,00" {...campo("valor")} /></div>
+        <div>
+          <label style={labelStyle}>Saiu de</label>
+          <select style={inputStyle} {...campo("forma")}>{formas.map((f) => <option key={f.key} value={f.key}>{f.icon} {f.label}</option>)}</select>
+        </div>
+        <div style={{ gridColumn: "span 2", minWidth: 0 }}><label style={labelStyle}>Observação</label><input style={inputStyle} placeholder="Opcional" {...campo("obs")} /></div>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button style={{ ...btn, background: editId ? "#2563EB" : "#DC2626", flex: 1 }} onClick={salvar}>{editId ? "💾 Salvar" : "➕ Lançar despesa"}</button>
+          {editId && <button style={{ ...btn, background: "#374151" }} onClick={() => { setEditId(null); setForm(vazio); }}>Cancelar</button>}
+        </div>
+      </div>
+      {erro && <div style={{ ...alertaErro, marginTop: 10 }}>⚠️ {erro}</div>}
+
+      {despesas.length > 0 && (
+        <div style={{ marginTop: 16 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            {despesas.map((d) => (
+              <div key={d.id} style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", background: d.id === editId ? "#1E3A8A55" : "#0F172A", border: "1px solid #1E293B", borderRadius: 8, padding: "8px 12px", fontSize: 13, color: "#E2E8F0" }}>
+                <span style={{ flex: 1, minWidth: 160 }}>
+                  <b>{d.descricao}</b>
+                  {d.categoria && <span style={{ marginLeft: 6, fontSize: 10, background: "#334155", borderRadius: 8, padding: "1px 7px", color: "#CBD5E1" }}>{d.categoria}</span>}
+                  <div style={{ fontSize: 11, color: "#64748B" }}>{nomeForma(d.forma)}{d.por ? ` · ${d.por}` : ""}{d.obs ? ` · ${d.obs}` : ""}</div>
+                </span>
+                <b style={{ color: "#FCA5A5", fontSize: 15 }}>− {fmt(d.valor)}</b>
+                <button style={{ ...miniBtn, background: "#2563EB" }} onClick={() => editar(d)} title="Editar">✏️</button>
+                <button style={{ ...miniBtn, background: "#7F1D1D" }} onClick={() => excluir(d)} title="Excluir">🗑️</button>
+              </div>
+            ))}
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginTop: 10, padding: "10px 12px", background: "#450a0a", border: "1px solid #EF444466", borderRadius: 10 }}>
+            <span style={{ fontSize: 12, color: "#FECACA" }}>
+              {Object.entries(porForma).map(([k, v]) => `${nomeForma(k)}: ${fmt(v)}`).join("  ·  ")}
+            </span>
+            <span style={{ fontWeight: 900, color: "#FCA5A5", fontSize: 18 }}>Total despesas: {fmt(total)}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* Quadro do geral: Entregue − Despesas = Saldo do caixa (total e por forma) */
+function SaldoCaixaCard({ formas, entreguePorForma, totalEntregue, despesas }) {
+  if (!despesas || despesas.length === 0) return null;
+  const totDesp = somaDespesas(despesas);
+  const porForma = despesasPorForma(despesas);
+  const saldo = r2(totalEntregue - totDesp);
+  const linhas = formas.filter((f) => (entreguePorForma[f.key] || 0) > 0 || porForma[f.key]);
+  return (
+    <div style={card}>
+      <h2 style={cardTitle}>💵 Saldo do Caixa (geral)</h2>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(190px,1fr))", gap: 12, marginBottom: 16 }}>
+        <div style={{ background: "#052e16", border: "2px solid #10B98166", borderRadius: 14, padding: "14px 18px" }}>
+          <div style={{ fontSize: 11, color: "#94A3B8", textTransform: "uppercase" }}>📤 Total entregue</div>
+          <div style={{ fontSize: 24, fontWeight: 900, color: "#10B981" }}>{fmt(totalEntregue)}</div>
+        </div>
+        <div style={{ background: "#450a0a", border: "2px solid #EF444466", borderRadius: 14, padding: "14px 18px" }}>
+          <div style={{ fontSize: 11, color: "#94A3B8", textTransform: "uppercase" }}>💸 Despesas do caixa</div>
+          <div style={{ fontSize: 24, fontWeight: 900, color: "#FCA5A5" }}>− {fmt(totDesp)}</div>
+        </div>
+        <div style={{ background: "#1e1b4b", border: "2px solid #818CF8", borderRadius: 14, padding: "14px 18px" }}>
+          <div style={{ fontSize: 11, color: "#94A3B8", textTransform: "uppercase" }}>💵 Saldo do caixa</div>
+          <div style={{ fontSize: 24, fontWeight: 900, color: "#C7D2FE" }}>{fmt(saldo)}</div>
+        </div>
+      </div>
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <thead><tr><th style={th}>Forma</th><th style={{ ...th, textAlign: "right" }}>📤 Entregue</th><th style={{ ...th, textAlign: "right" }}>💸 Despesas</th><th style={{ ...th, textAlign: "right" }}>💵 Saldo</th></tr></thead>
+          <tbody>
+            {linhas.map((f) => {
+              const e = entreguePorForma[f.key] || 0, d = porForma[f.key] || 0;
+              return (
+                <tr key={f.key}>
+                  <td style={td}><span style={{ color: f.color, fontWeight: 700 }}>{f.icon} {f.label}</span></td>
+                  <td style={{ ...td, textAlign: "right", color: "#10B981" }}>{fmt(e)}</td>
+                  <td style={{ ...td, textAlign: "right", color: d ? "#FCA5A5" : "#475569" }}>{d ? "− " + fmt(d) : "—"}</td>
+                  <td style={{ ...td, textAlign: "right", fontWeight: 800, color: r2(e - d) < 0 ? "#F87171" : "#C7D2FE" }}>{fmt(r2(e - d))}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function ResumoTab({ vendedores, formas, conferentesLista, despesas = [], setDespesas, currentUser }) {
+  const cardDespesas = setDespesas ? <DespesasCaixaCard despesas={despesas} setDespesas={setDespesas} formas={formas} currentUser={currentUser} /> : null;
   if (vendedores.length === 0) {
     return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      {cardDespesas}
       <div style={card}>
         <h2 style={cardTitle}>📊 Resumo Geral</h2>
         <div style={{ textAlign: "center", color: "#475569", padding: "40px 0", fontSize: 14 }}>
           Nenhum vendedor cadastrado ainda.
         </div>
+      </div>
       </div>
     );
   }
@@ -1284,6 +1422,8 @@ function ResumoTab({ vendedores, formas, conferentesLista }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      {cardDespesas}
+      <SaldoCaixaCard formas={formas} entreguePorForma={entreguePorForma} totalEntregue={totalEntregue} despesas={despesas} />
       <div style={card}>
         <h2 style={cardTitle}>📊 Resumo Geral — Todos os Vendedores</h2>
         <div style={{ fontSize: 12, color: "#64748B", marginBottom: 20 }}>
@@ -1452,7 +1592,7 @@ function ResumoTab({ vendedores, formas, conferentesLista }) {
 /* ══════════════════════════════════════
    ABA 4 — IMPRESSÃO / RELATÓRIO
 ══════════════════════════════════════ */
-function ImpressaoTab({ vendedores, formas, conferentesLista }) {
+function ImpressaoTab({ vendedores, formas, conferentesLista, despesas = [] }) {
   const totalPorForma = {};
   formas.forEach((pt) => {
     totalPorForma[pt.key] = vendedores.reduce((s, v) => s + (v.valores[pt.key] || 0), 0);
@@ -1546,6 +1686,29 @@ function ImpressaoTab({ vendedores, formas, conferentesLista }) {
           <div className="rel-titulo">🏪 CaixaFácil — Relatório de Fechamento</div>
           <div className="rel-sub">Gerado em {dataHoje} às {horaHoje} · {vendedores.length} vendedor(es)</div>
         </div>
+
+        {/* Despesas do caixa */}
+        {despesas.length > 0 && (() => {
+          const entregue = vendedores.filter((v) => v.prestacao).reduce((s, v) => s + (v.prestacao.totalEntregue || 0), 0);
+          const totD = somaDespesas(despesas);
+          return (
+            <div className="rel-secao">
+              <div className="rel-secao-titulo">💸 Despesas do caixa</div>
+              <table>
+                <thead><tr><th>Despesa</th><th>Categoria</th><th>Saiu de</th><th>Lançado por</th><th className="right">Valor</th></tr></thead>
+                <tbody>
+                  {despesas.map((d) => {
+                    const f = formas.find((x) => x.key === d.forma);
+                    return <tr key={d.id}><td>{d.descricao}{d.obs ? ` — ${d.obs}` : ""}</td><td>{d.categoria || "—"}</td><td>{f ? f.label : d.forma}</td><td>{d.por || ""}</td><td className="right">− {fmt(d.valor)}</td></tr>;
+                  })}
+                  <tr className="total-row"><td colSpan={4}>TOTAL DAS DESPESAS</td><td className="right">− {fmt(totD)}</td></tr>
+                  <tr><td colSpan={4}>Total entregue pelos vendedores</td><td className="right">{fmt(entregue)}</td></tr>
+                  <tr className="total-row"><td colSpan={4}>💵 SALDO DO CAIXA (entregue − despesas)</td><td className="right">{fmt(r2(entregue - totD))}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
 
         {/* Total geral */}
         <div className="total-geral-box">
@@ -2481,6 +2644,11 @@ function HistoricoTab({ historico, setHistorico, formas, abrirFechamento, editar
                     <div style={{ fontWeight: 800, color: cor, fontSize: 14 }}>{(dif >= 0 ? "+" : "") + fmt(dif)}</div>
                   </div>
                 </div>
+                {(f.totalDespesas || 0) > 0 && (
+                  <div style={{ marginTop: 8, fontSize: 12, color: "#FCA5A5", background: "#450a0a88", border: "1px solid #EF444444", borderRadius: 8, padding: "5px 10px" }}>
+                    💸 Despesas do caixa: <b>− {fmt(f.totalDespesas)}</b> · 💵 Saldo: <b style={{ color: "#C7D2FE" }}>{fmt(r2((f.totalEntregue || 0) - f.totalDespesas))}</b>
+                  </div>
+                )}
                 {/* Formas do dia */}
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 10 }}>
                   {formas.filter((pt) => (f.totalPorForma?.[pt.key] || 0) > 0).map((pt) => (
@@ -3409,6 +3577,7 @@ export default function App() {
   const [abastConfig, setAbastConfig, abastConfigLoaded] = useCloudState(chaveUnidade("abastecimento_config"), {});
   const [comodatos, setComodatos, comodatosLoaded] = useCloudState(chaveUnidade("comodatos"), []);
   const [comodatoConf, setComodatoConf] = useCloudState(chaveUnidade("comodato_conferencias"), []);
+  const [despesasDia, setDespesasDia] = useCloudState(chaveUnidade("despesas_dia"), []);
   const [permissoes, setPermissoes] = useCloudState("permissoes_usuarios", {});
   const [unidadesCaixa, setUnidadesCaixa, unidCaixaLoaded] = useCloudState("caixa_unidades", UNIDADES_CAIXA_PADRAO);
   const [permUnidades, setPermUnidades, permUnidLoaded] = useCloudState("permissoes_unidades", {});
@@ -3487,8 +3656,11 @@ export default function App() {
       totalEntregue,
       totalPorForma,
       entreguePorForma,
+      despesas: [...(despesasDia || [])],
+      totalDespesas: somaDespesas(despesasDia),
     };
     setHistorico((prev) => [fechamento, ...prev]);
+    if ((despesasDia || []).length) setDespesasDia([]);
 
     // Atualiza saldo: FALTOU desconta, SOBROU vira crédito (acumula).
     // IMPORTANTE: faz UMA ÚNICA atualização com TODAS as mudanças de uma vez,
@@ -3581,6 +3753,13 @@ export default function App() {
                 <div style={{ color: "#10B981", fontWeight: 800, fontSize: 18 }}>{fmt(totalGeral)}</div>
                 <div style={{ fontSize: 10, color: "#475569" }}>{vendedores.length} vendedor(es)</div>
               </div>
+              {(despesasDia || []).length > 0 && (
+                <div style={{ ...totalGeralBox, borderColor: "#EF444466", cursor: pode("resumo") ? "pointer" : "default" }} onClick={() => pode("resumo") && setAba("resumo")} title="Ver despesas do caixa">
+                  <div style={{ fontSize: 10, color: "#64748B", marginBottom: 2, textTransform: "uppercase" }}>💸 Despesas</div>
+                  <div style={{ color: "#FCA5A5", fontWeight: 800, fontSize: 18 }}>− {fmt(somaDespesas(despesasDia))}</div>
+                  <div style={{ fontSize: 10, color: "#475569" }}>{despesasDia.length} lançamento(s)</div>
+                </div>
+              )}
               <button onClick={fecharDia} style={{ ...btn, background: "#7C3AED", fontSize: 12, padding: "8px 14px" }}>
                 📅 Fechar o Dia
               </button>
@@ -3668,8 +3847,8 @@ export default function App() {
             config={abastConfig} setConfig={setAbastConfig} cadastros={cadastros} currentUser={currentUser} />
         )}
         {aba === "recibos" && <RecibosTab currentUser={currentUser} empresas={empresas} setEmpresas={setEmpresas} recibos={recibos} setRecibos={setRecibos} />}
-        {aba === "resumo" && <ResumoTab vendedores={vendedoresAtual} formas={formas} fecharDia={fecharDia} conferentesLista={conferentesLista} />}
-        {aba === "impressao" && <ImpressaoTab vendedores={vendedoresAtual} formas={formas} conferentesLista={conferentesLista} />}
+        {aba === "resumo" && <ResumoTab vendedores={vendedoresAtual} formas={formas} fecharDia={fecharDia} conferentesLista={conferentesLista} despesas={despesasDia} setDespesas={setDespesasDia} currentUser={currentUser} />}
+        {aba === "impressao" && <ImpressaoTab vendedores={vendedoresAtual} formas={formas} conferentesLista={conferentesLista} despesas={despesasDia} />}
         {aba === "historico" && <HistoricoTab historico={historicoAtual} setHistorico={setHistorico} formas={formas}
           conferentesLista={conferentesLista}
           abrirFechamento={(f) => { setFechamentoVer(historico.find((x) => x.id === f.id) || f); setAba("ver_fechamento"); }}
@@ -3702,7 +3881,31 @@ export default function App() {
                   <div style={{ fontSize: 10, color: "#94A3B8" }}>👥 VENDEDORES</div>
                   <div style={{ fontWeight: 900, color: "#F1F5F9", fontSize: 20 }}>{fechamentoVer.vendedores.length}</div>
                 </div>
+                {(fechamentoVer.totalDespesas || 0) > 0 && <>
+                  <div style={{ background: "#450a0a", border: "1px solid #EF444455", borderRadius: 12, padding: 14, textAlign: "center" }}>
+                    <div style={{ fontSize: 10, color: "#94A3B8" }}>💸 DESPESAS DO CAIXA</div>
+                    <div style={{ fontWeight: 900, color: "#FCA5A5", fontSize: 20 }}>− {fmt(fechamentoVer.totalDespesas)}</div>
+                  </div>
+                  <div style={{ background: "#1e1b4b", border: "1px solid #818CF855", borderRadius: 12, padding: 14, textAlign: "center" }}>
+                    <div style={{ fontSize: 10, color: "#94A3B8" }}>💵 SALDO DO CAIXA</div>
+                    <div style={{ fontWeight: 900, color: "#C7D2FE", fontSize: 20 }}>{fmt(r2((fechamentoVer.totalEntregue || 0) - fechamentoVer.totalDespesas))}</div>
+                  </div>
+                </>}
               </div>
+              {(fechamentoVer.despesas || []).length > 0 && (
+                <div style={{ marginBottom: 16, background: "#0F172A", border: "1px solid #EF444433", borderRadius: 10, padding: 12 }}>
+                  <div style={{ fontSize: 12, fontWeight: 800, color: "#FCA5A5", marginBottom: 6 }}>💸 Despesas do caixa neste dia</div>
+                  {fechamentoVer.despesas.map((d) => {
+                    const f = formas.find((x) => x.key === d.forma);
+                    return (
+                      <div key={d.id} style={{ display: "flex", gap: 10, fontSize: 12, color: "#CBD5E1", padding: "4px 0", borderTop: "1px solid #1E293B" }}>
+                        <span style={{ flex: 1 }}><b>{d.descricao}</b>{d.categoria ? ` · ${d.categoria}` : ""}{d.obs ? ` · ${d.obs}` : ""} <span style={{ color: "#64748B" }}>({f ? f.label : d.forma}{d.por ? ` · ${d.por}` : ""})</span></span>
+                        <b style={{ color: "#FCA5A5" }}>− {fmt(d.valor)}</b>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
               {/* Formas do dia */}
               <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
                 {formas.filter((pt) => (fechamentoVer.totalPorForma?.[pt.key] || 0) > 0).map((pt) => (
@@ -3790,7 +3993,7 @@ export default function App() {
             formas={<ConfigTab formas={formas} setFormas={setFormas} />}
             backup={
           <BackupTab unidadeNome={unidadeAtual.nome}
-            dados={{ vendedores, historico, cadastros, formas, empresas, recibos, motos, abastecimentos, abastecimento_config: abastConfig, comodatos, comodato_conferencias: comodatoConf, permissoes_usuarios: permissoes }}
+            dados={{ vendedores, historico, cadastros, formas, empresas, recibos, motos, abastecimentos, abastecimento_config: abastConfig, comodatos, comodato_conferencias: comodatoConf, despesas_dia: despesasDia, permissoes_usuarios: permissoes }}
             onImportar={(dados) => {
               if (dados.vendedores) setVendedores(dados.vendedores);
               if (dados.historico) setHistorico(dados.historico);
@@ -3803,6 +4006,7 @@ export default function App() {
               if (dados.abastecimento_config) setAbastConfig(dados.abastecimento_config);
               if (dados.comodatos) setComodatos(dados.comodatos);
               if (dados.comodato_conferencias) setComodatoConf(dados.comodato_conferencias);
+              if (dados.despesas_dia) setDespesasDia(dados.despesas_dia);
               if (dados.permissoes_usuarios) setPermissoes(dados.permissoes_usuarios);
               alert("✅ Backup importado com sucesso!");
               setAba("entrada");
