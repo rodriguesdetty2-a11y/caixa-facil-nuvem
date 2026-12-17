@@ -12,7 +12,7 @@ import {
   mudarSenha,
   removerConferente,
 } from "./auth";
-import { lerValor, valorParaInput, novoId, alertaErro } from "./ui";
+import { lerValor, valorParaInput, novoId, alertaErro, esc } from "./ui";
 import FolhaModulo from "./Folha";
 import RecibosTab from "./Recibos";
 import RelatorioVendedores from "./RelatorioVendedores";
@@ -1332,7 +1332,7 @@ function DespesasCaixaCard({ despesas = [], setDespesas, formas, currentUser }) 
 }
 
 /* Quadro do geral: Entregue − Despesas = Saldo do caixa (total e por forma) */
-function SaldoCaixaCard({ formas, entreguePorForma, totalEntregue, despesas }) {
+function SaldoCaixaCard({ formas, entreguePorForma, totalEntregue, despesas, soQuadros = false }) {
   if (!despesas || despesas.length === 0) return null;
   const totDesp = somaDespesas(despesas);
   const porForma = despesasPorForma(despesas);
@@ -1355,7 +1355,7 @@ function SaldoCaixaCard({ formas, entreguePorForma, totalEntregue, despesas }) {
           <div style={{ fontSize: 24, fontWeight: 900, color: "#C7D2FE" }}>{fmt(saldo)}</div>
         </div>
       </div>
-      <div style={{ overflowX: "auto" }}>
+      {!soQuadros && <div style={{ overflowX: "auto" }}>
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
           <thead><tr><th style={th}>Forma</th><th style={{ ...th, textAlign: "right" }}>📤 Entregue</th><th style={{ ...th, textAlign: "right" }}>💸 Despesas</th><th style={{ ...th, textAlign: "right" }}>💵 Saldo</th></tr></thead>
           <tbody>
@@ -1372,7 +1372,7 @@ function SaldoCaixaCard({ formas, entreguePorForma, totalEntregue, despesas }) {
             })}
           </tbody>
         </table>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -1410,6 +1410,9 @@ function ResumoTab({ vendedores, formas, conferentesLista, despesas = [], setDes
   const totalEsperado = vendedores.reduce((s, v) => s + v.total, 0);
   const comPrestacao = vendedores.filter((v) => v.prestacao);
   const totalEntregue = comPrestacao.reduce((s, v) => s + v.prestacao.totalEntregue, 0);
+  const temDesp = despesas.length > 0;
+  const despPorForma = despesasPorForma(despesas);
+  const totDesp = somaDespesas(despesas);
   const difGeral = totalEntregue - totalEsperado;
   const difGeralOk = Math.abs(difGeral) < 0.01;
   const difGeralSobrou = difGeral > 0.01;
@@ -1423,7 +1426,7 @@ function ResumoTab({ vendedores, formas, conferentesLista, despesas = [], setDes
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       {cardDespesas}
-      <SaldoCaixaCard formas={formas} entreguePorForma={entreguePorForma} totalEntregue={totalEntregue} despesas={despesas} />
+      <SaldoCaixaCard formas={formas} entreguePorForma={entreguePorForma} totalEntregue={totalEntregue} despesas={despesas} soQuadros />
       <div style={card}>
         <h2 style={cardTitle}>📊 Resumo Geral — Todos os Vendedores</h2>
         <div style={{ fontSize: 12, color: "#64748B", marginBottom: 20 }}>
@@ -1520,10 +1523,13 @@ function ResumoTab({ vendedores, formas, conferentesLista, despesas = [], setDes
                 <th style={{ ...th, color: "#3B82F6", textAlign: "right" }}>📥 Esperado</th>
                 <th style={{ ...th, color: "#10B981", textAlign: "right" }}>📤 Entregue</th>
                 <th style={{ ...th, textAlign: "right" }}>⚖️ Diferença</th>
+                {temDesp && <th style={{ ...th, color: "#FCA5A5", textAlign: "right" }}>💸 Saída</th>}
+                {temDesp && <th style={{ ...th, color: "#C7D2FE", textAlign: "right" }}>💵 Fica no caixa</th>}
               </tr>
             </thead>
             <tbody>
               {formas.map((pt, i) => {
+                const said = despPorForma[pt.key] || 0;
                 const esp = esperadoPorForma[pt.key];
                 const ent = entreguePorForma[pt.key];
                 const dif = ent - esp;
@@ -1541,6 +1547,8 @@ function ResumoTab({ vendedores, formas, conferentesLista, despesas = [], setDes
                         : ok ? <span>✅ OK</span>
                         : <span>{sobrou ? "+" : ""}{fmt(dif)}<br /><span style={{ fontSize: 10, fontWeight: 400 }}>{sobrou ? "📈 sobrou" : "⚠️ faltou"}</span></span>}
                     </td>
+                    {temDesp && <td style={{ ...td, textAlign: "right", fontWeight: 700, color: said ? "#FCA5A5" : "#334155" }}>{said ? "− " + fmt(said) : "—"}</td>}
+                    {temDesp && <td style={{ ...td, textAlign: "right", fontWeight: 800, color: (ent || said) ? (r2(ent - said) < 0 ? "#F87171" : "#C7D2FE") : "#334155" }}>{(ent || said) ? fmt(r2(ent - said)) : "—"}</td>}
                   </tr>
                 );
               })}
@@ -1552,6 +1560,8 @@ function ResumoTab({ vendedores, formas, conferentesLista, despesas = [], setDes
                 <td style={{ ...td, textAlign: "right", fontWeight: 900, fontSize: 14, color: difGeralOk ? "#10B981" : difGeralSobrou ? "#3B82F6" : "#EF4444" }}>
                   {comPrestacao.length === 0 ? "—" : difGeralOk ? "✅ OK" : (difGeral >= 0 ? "+" : "") + fmt(difGeral)}
                 </td>
+                {temDesp && <td style={{ ...td, textAlign: "right", fontWeight: 900, fontSize: 14, color: "#FCA5A5" }}>− {fmt(totDesp)}</td>}
+                {temDesp && <td style={{ ...td, textAlign: "right", fontWeight: 900, fontSize: 14, color: "#C7D2FE" }}>{fmt(r2(totalEntregue - totDesp))}</td>}
               </tr>
             </tbody>
           </table>
@@ -1730,6 +1740,12 @@ function ImpressaoTab({ vendedores, formas, conferentesLista, despesas = [] }) {
               <div key={pt.key} className="forma-card">
                 <div className="forma-label">{pt.icon} {pt.label}</div>
                 <div className="forma-valor">{fmt(totalPorForma[pt.key])}</div>
+                {(despesasPorForma(despesas)[pt.key] || 0) > 0 && (
+                  <div style={{ fontSize: 10, marginTop: 3 }}>
+                    <span style={{ color: "#DC2626" }}>saída − {fmt(despesasPorForma(despesas)[pt.key])}</span><br />
+                    <b>fica {fmt(r2(totalPorForma[pt.key] - despesasPorForma(despesas)[pt.key]))}</b>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -1965,7 +1981,8 @@ function ImpressaoTab({ vendedores, formas, conferentesLista, despesas = [] }) {
 /* ══════════════════════════════════════
    EDITAR FECHAMENTO
 ══════════════════════════════════════ */
-function EditarFechamento({ fechamento, formas, cadastros = [], onSalvar, onCancelar }) {
+function EditarFechamento({ fechamento, formas, cadastros = [], onSalvar, onCancelar, currentUser }) {
+  const [despesasFech, setDespesasFech] = useState(() => JSON.parse(JSON.stringify(fechamento.despesas || [])));
   // Cópia de trabalho: valores de entrada e de prestação viram texto editável
   const [vendedores, setVendedores] = useState(() =>
     JSON.parse(JSON.stringify(fechamento.vendedores)).map((v) => ({
@@ -2036,7 +2053,7 @@ function EditarFechamento({ fechamento, formas, cadastros = [], onSalvar, onCanc
       ).join("\n");
       if (!confirm(`Salvar o fechamento e AJUSTAR OS SALDOS abaixo?\n\n${txt}`)) return;
     }
-    onSalvar({ ...fechamento, vendedores: finais, totalEsperado, totalEntregue, totalPorForma, entreguePorForma }, ajustes);
+    onSalvar({ ...fechamento, vendedores: finais, totalEsperado, totalEntregue, totalPorForma, entreguePorForma, despesas: despesasFech, totalDespesas: somaDespesas(despesasFech) }, ajustes);
   };
 
   const totalEsp = finais.reduce((s, v) => s + v.total, 0);
@@ -2050,6 +2067,8 @@ function EditarFechamento({ fechamento, formas, cadastros = [], onSalvar, onCanc
         <button style={{ ...btn, background: "#10B981" }} onClick={salvar}>💾 Salvar Alterações</button>
         <span style={{ fontSize: 12, color: "#64748B" }}>Editando: {fechamento.dataFormatada}</span>
       </div>
+
+      <DespesasCaixaCard despesas={despesasFech} setDespesas={setDespesasFech} formas={formas} currentUser={currentUser} />
 
       <div style={card}>
         <h2 style={cardTitle}>✏️ Editar Fechamento</h2>
@@ -2339,7 +2358,10 @@ function HistoricoTab({ historico, setHistorico, formas, abrirFechamento, editar
     const totalEsp = fechamentosParaImprimir.reduce((s, f) => s + f.totalEsperado, 0);
     const totalEnt = fechamentosParaImprimir.reduce((s, f) => s + (f.totalEntregue || 0), 0);
     const totalDifImp = totalEnt - totalEsp;
+    const totalDespImp = r2(fechamentosParaImprimir.reduce((s, f) => s + (f.totalDespesas || 0), 0));
+    const nomeFormaImp = (k) => { const pt = formas.find((x) => x.key === k); return pt ? pt.label : k; };
 
+    const despFormaImp = despesasPorForma(fechamentosParaImprimir.flatMap((f) => f.despesas || []));
     const totalPorFormaImp = {};
     formas.forEach((pt) => {
       totalPorFormaImp[pt.key] = fechamentosParaImprimir.reduce((s, f) => s + (f.totalPorForma?.[pt.key] || 0), 0);
@@ -2405,6 +2427,15 @@ function HistoricoTab({ historico, setHistorico, formas, abrirFechamento, editar
               ${Math.abs(totalDifImp) < 0.01 ? "✅ OK" : (totalDifImp >= 0 ? "+" : "") + fmt(totalDifImp)}
             </div>
           </div>
+          ${totalDespImp > 0 ? `
+          <div class="box">
+            <div class="label">💸 Despesas do caixa</div>
+            <div class="valor" style="color:#DC2626">− ${fmt(totalDespImp)}</div>
+          </div>
+          <div class="box">
+            <div class="label">💵 Saldo do caixa</div>
+            <div class="valor" style="color:#4F46E5">${fmt(r2(totalEnt - totalDespImp))}</div>
+          </div>` : ""}
         </div>
 
         <div class="formas-row">
@@ -2412,6 +2443,7 @@ function HistoricoTab({ historico, setHistorico, formas, abrirFechamento, editar
             <div class="forma-box">
               <div class="nome">${pt.icon} ${pt.label}</div>
               <div class="valor" style="color:${pt.color}">${fmt(totalPorFormaImp[pt.key] || 0)}</div>
+              ${(despFormaImp[pt.key] || 0) > 0 ? `<div style="font-size:10px;margin-top:3px"><span style="color:#DC2626">saída − ${fmt(despFormaImp[pt.key])}</span><br><b>fica ${fmt(r2((totalPorFormaImp[pt.key] || 0) - despFormaImp[pt.key]))}</b></div>` : ""}
             </div>
           `).join("")}
         </div>
@@ -2466,6 +2498,15 @@ function HistoricoTab({ historico, setHistorico, formas, abrirFechamento, editar
                 </tr>
               </tbody>
             </table>
+            ${(f.despesas || []).length ? `
+            <table>
+              <thead><tr><th colspan="3">💸 Despesas do caixa (saídas)</th><th class="right">Valor</th></tr></thead>
+              <tbody>
+                ${f.despesas.map((d) => `<tr><td><strong>${esc(d.descricao)}</strong>${d.obs ? " — " + esc(d.obs) : ""}</td><td>${esc(d.categoria || "—")}</td><td>${esc(nomeFormaImp(d.forma))}${d.por ? " · " + esc(d.por) : ""}</td><td class="right faltou">− ${fmt(d.valor)}</td></tr>`).join("")}
+                <tr class="total-row"><td colspan="3">TOTAL DAS DESPESAS</td><td class="right faltou">− ${fmt(f.totalDespesas || 0)}</td></tr>
+                <tr class="total-row"><td colspan="3">💵 SALDO DO CAIXA (entregue ${fmt(f.totalEntregue || 0)} − despesas)</td><td class="right">${fmt(r2((f.totalEntregue || 0) - (f.totalDespesas || 0)))}</td></tr>
+              </tbody>
+            </table>` : ""}
           </div>
         `).join("")}
 
@@ -3965,6 +4006,7 @@ export default function App() {
         {aba === "editar_fechamento" && fechamentoVer && (
           <EditarFechamento
             fechamento={fechamentoVer}
+            currentUser={currentUser}
             formas={formas}
             cadastros={cadastros}
             onSalvar={(fechamentoEditado, ajustesSaldo) => {
