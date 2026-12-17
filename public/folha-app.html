@@ -210,7 +210,7 @@
         <button id="btnBackupTop" class="px-3 py-2 rounded-lg bg-brand-700 hover:bg-brand-800 text-white text-sm font-semibold flex items-center gap-2" title="Fazer backup agora"><i data-lucide="download" class="w-4 h-4"></i> Backup</button>
       </div>
     </header>
-    <div id="page" class="p-4 sm:p-6 lg:p-8 fade-in"></div>
+    <div id="page" class="p-4 sm:p-6 lg:p-8 pb-24 sm:pb-24 lg:pb-24 fade-in"></div>
   </main>
 </div>
 
@@ -688,6 +688,15 @@ function descontosAgregados(employeeId, mes) {
 /* Arredonda para centavos (ex.: 1% de 119.538,50 = 1.195,385 → 1.195,39).
    Sem isso o meio centavo escondido fazia o líquido sair 520,99 em vez de 521,00. */
 function cent(n) { const v = Number(n) || 0; return Math.round(Number((v * 100).toFixed(4))) / 100; }
+/* Diminui a fonte do número até caber no cartão (valores grandes não saem para fora) */
+function ajustarValoresDash() {
+  document.querySelectorAll('.dash-valor').forEach(el => {
+    let tam = 24; el.style.fontSize = tam + 'px';
+    const caixa = el.parentElement;
+    while (tam > 12 && el.scrollWidth > caixa.clientWidth) { tam -= 1; el.style.fontSize = tam + 'px'; }
+  });
+}
+window.addEventListener('resize', () => { clearTimeout(window.__ajDash); window.__ajDash = setTimeout(ajustarValoresDash, 120); });
 /* Comissões de um funcionário em um mês */
 function comissoesDoMes(employeeId, mes) {
   return (state.comissoes||[]).filter(c => c.employeeId === employeeId && monthKey(c.data) === mes);
@@ -947,14 +956,12 @@ function renderDashboard() {
   document.getElementById('page').innerHTML = `
     <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4">
       ${cards.map(c => `
-        <div class="rounded-2xl p-4 sm:p-5 bg-gradient-to-br ${c.color} text-white shadow-lg">
-          <div class="flex items-start justify-between">
-            <div>
-              <p class="text-xs uppercase tracking-wider opacity-80">${c.label}</p>
-              <p class="font-display text-xl sm:text-2xl font-bold mt-1">${c.value}</p>
-              ${c.sub ? `<p class="text-[10px] leading-tight opacity-80 mt-1">${c.sub}</p>` : ''}
-            </div>
-            <i data-lucide="${c.icon}" class="w-5 h-5 opacity-80"></i>
+        <div class="relative min-w-0 overflow-hidden rounded-2xl p-4 sm:p-5 bg-gradient-to-br ${c.color} text-white shadow-lg">
+          <i data-lucide="${c.icon}" class="absolute top-4 right-4 w-5 h-5 opacity-70"></i>
+          <div class="min-w-0">
+            <p class="text-xs uppercase tracking-wider opacity-80 pr-6">${c.label}</p>
+            <p class="dash-valor font-display font-bold mt-1 whitespace-nowrap leading-tight" style="font-size:1.5rem">${c.value}</p>
+            ${c.sub ? `<p class="text-[10px] leading-tight opacity-80 mt-1">${c.sub}</p>` : ''}
           </div>
         </div>
       `).join('')}
@@ -983,6 +990,7 @@ function renderDashboard() {
       </div>
     </div>
   `;
+  setTimeout(ajustarValoresDash, 0);
   lucide.createIcons();
 
   /* ---- Linha (gastos reais últimos 6 meses) ---- */
@@ -1036,6 +1044,8 @@ function renderDashboard() {
     data: { labels, datasets: [{ label: 'Salário', data: vals, backgroundColor: '#1f7d4d', borderRadius: 6 }] },
     options: { plugins: { legend: { display: false } }, scales: { y: { ticks: { callback: v => fmtBRL(v) } } } }
   }));
+  ajustarValoresDash();
+  requestAnimationFrame(ajustarValoresDash);
 }
 function getLegendColor() { return document.documentElement.classList.contains('dark') ? '#cbd5e1' : '#334155'; }
 
@@ -3666,6 +3676,7 @@ function renderEscala() {
   const emps = escGrupo === 'todos' ? todosEmps : todosEmps.filter(e => grupoDe(e) === escGrupo);
   const extrasNec = escFolgasExtras(cfg);
   const semPadrao = emps.filter(e => (E.padrao[e.id]?.folgas || []).filter(d => cfg.diasAbertos.includes(d)).length !== extrasNec);
+  const nAjustesSemana = dias.reduce((n, iso) => n + emps.filter(e => E.ajustes[iso]?.[e.id]).length, 0);
   const hoje = todayISO();
 
   const porDia = dias.map(iso => emps.filter(e => escStatus(e, iso) === 'T').length);
@@ -3696,6 +3707,7 @@ function renderEscala() {
       <div class="flex flex-wrap gap-2">
         <button onclick="escGruposForm()" class="px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="users" class="w-4 h-4"></i> Grupos</button>
         <button onclick="escGerarAuto()" class="px-3 py-2 rounded-lg bg-brand-700 hover:bg-brand-800 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="wand-2" class="w-4 h-4"></i> Gerar folgas automático</button>
+        <button onclick="escLimparAjustes()" class="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-violet-400 text-violet-700 dark:text-violet-300 hover:bg-violet-50 text-sm font-semibold flex items-center gap-1"><i data-lucide="eraser" class="w-4 h-4"></i> Limpar trocas</button>
         <button onclick="escConfig()" class="px-3 py-2 rounded-lg bg-slate-600 hover:bg-slate-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="settings" class="w-4 h-4"></i> Configurar</button>
         <button onclick="escPDFEscolher('semana')" class="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="printer" class="w-4 h-4"></i> PDF Semana</button>
         <button onclick="escPDFEscolher('mes')" class="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="calendar-days" class="w-4 h-4"></i> PDF Mês</button>
@@ -3710,8 +3722,11 @@ function renderEscala() {
     </div>
 
     ${semPadrao.length ? `<div class="mb-4 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 p-3 text-sm text-amber-800 dark:text-amber-200">
-      ⚠️ ${semPadrao.length} pessoa(s) sem folga definida: ${semPadrao.slice(0,6).map(e => escape(e.name.split(' ')[0])).join(', ')}${semPadrao.length > 6 ? '…' : ''}.
-      Clique em <b>Gerar folgas automático</b> ou no nome da pessoa para escolher.</div>` : ''}
+      ⚠️ ${semPadrao.length} pessoa(s) com folga fora do padrão: ${semPadrao.slice(0,6).map(e => escape(e.name.split(' ')[0])).join(', ')}${semPadrao.length > 6 ? '…' : ''}.
+      Cada pessoa precisa de <b>${extrasNec} folga(s)</b> na semana${cfg.diasAbertos.length < 7 ? ' (além do dia fechado)' : ''}. Clique em <b>Gerar folgas automático</b> ou no nome da pessoa para escolher.</div>` : ''}
+    ${nAjustesSemana ? `<div class="mb-4 rounded-xl border border-violet-300 bg-violet-50 dark:bg-violet-900/20 dark:border-violet-700 p-3 text-sm text-violet-800 dark:text-violet-200 flex flex-wrap items-center gap-2">
+      <span>✋ Esta semana tem <b>${nAjustesSemana}</b> troca(s) feita(s) à mão (borda roxa •). Elas ficam por cima do automático.</span>
+      <button onclick="escLimparAjustes()" class="ml-auto px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold">🧹 Limpar trocas</button></div>` : ''}
 
     <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
       <div class="overflow-x-auto">
@@ -3756,11 +3771,54 @@ function renderEscala() {
       </div>
       <div class="px-4 py-3 text-[11px] text-slate-500 flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-100 dark:border-slate-800">
         <span><b class="text-emerald-600">Trabalha</b> · <b class="text-amber-600">FOLGA</b> · <b class="text-sky-600">Férias</b> (puxa da tela Férias) · Fechado = empresa não abre</span>
-        <span>Clique numa célula para trocar trabalho/folga só naquele dia (fica marcado com •). Coluna "Dias" deve dar 5.</span>
+        <span>Clique numa célula para trocar trabalho/folga só naquele dia.</span>
+        <span><b class="text-violet-600">Borda roxa com •</b> = troca feita à mão naquele dia (não segue o automático). Para voltar ao automático, use <b>Limpar trocas</b>.</span>
+        <span>Coluna "Dias" deve dar 5.</span>
       </div>
     </div>
   `;
   lucide.createIcons();
+}
+
+/* Apaga as trocas feitas à mão (•) dos funcionários do grupo mostrado.
+   quando: 'semana' = só a semana na tela · 'diante' = desta semana em diante · 'tudo' = todas */
+function escApagarAjustes(emps, quando) {
+  const E = escalaCfg();
+  const ids = new Set(emps.map(e => e.id));
+  const ini = escalaSemana, fim = escAddDias(escalaSemana, 6);
+  let n = 0;
+  Object.keys(E.ajustes).forEach(iso => {
+    if (quando === 'semana' && (iso < ini || iso > fim)) return;
+    if (quando === 'diante' && iso < ini) return;
+    const doDia = { ...E.ajustes[iso] };
+    Object.keys(doDia).forEach(id => { if (ids.has(id)) { delete doDia[id]; n++; } });
+    if (Object.keys(doDia).length) E.ajustes[iso] = doDia; else delete E.ajustes[iso];
+  });
+  return n;
+}
+function escEmpsDoFiltro() {
+  return escEmps(escalaSemana).filter(e => escGrupo === 'todos' || grupoDe(e) === escGrupo);
+}
+function escLimparAjustes() {
+  const emps = escEmpsDoFiltro();
+  const qual = escGrupo === 'todos' ? 'todos os grupos' : 'o grupo ' + grupoNome(escGrupo);
+  openModal({
+    title: '🧹 Limpar trocas feitas à mão',
+    body: `<p class="text-sm text-slate-600 dark:text-slate-300 mb-3">As células com <b class="text-violet-600">borda roxa •</b> voltam a seguir as folgas automáticas. Vale para <b>${escape(qual)}</b> (${emps.length} pessoa(s)).</p>
+      <div class="flex flex-col gap-2 text-sm">
+        <label class="flex items-center gap-2 p-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"><input type="radio" name="escLimpQuando" value="semana" checked> Só esta semana (${fmtDate(escalaSemana)} a ${fmtDate(escAddDias(escalaSemana, 6))})</label>
+        <label class="flex items-center gap-2 p-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"><input type="radio" name="escLimpQuando" value="diante"> Desta semana em diante</label>
+        <label class="flex items-center gap-2 p-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"><input type="radio" name="escLimpQuando" value="tudo"> Todas as semanas (inclusive as passadas)</label>
+      </div>`,
+    footer: `<button class="px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold" onclick="closeModal()">Cancelar</button>
+      <button id="escLimpOk" class="px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold">🧹 Limpar</button>`
+  });
+  document.getElementById('escLimpOk').addEventListener('click', () => {
+    const quando = document.querySelector('input[name="escLimpQuando"]:checked').value;
+    const n = escApagarAjustes(emps, quando);
+    persist(); closeModal(); renderEscala();
+    toast(n ? `${n} troca(s) apagada(s)` : 'Não havia trocas para apagar', n ? 'success' : 'info');
+  });
 }
 
 function escGerarAuto() {
@@ -3770,7 +3828,20 @@ function escGerarAuto() {
   if (!emps.length) { toast('Nenhum funcionário ativo na escala', 'warn'); return; }
   const abertos = escAbertosOrdem(cfg).filter(d => d !== 0 || cfg.diasAbertos.length === 7);
   const lista = abertos.length ? abertos : escAbertosOrdem(cfg);
-  confirmAction(`${escGrupo !== 'todos' ? 'Grupo ' + grupoNome(escGrupo) + ': ' : ''}Gerar as folgas de ${emps.length} funcionário(s) distribuindo igualmente nos dias${escGrupo === 'todos' ? ' (equilibra dentro de cada grupo)' : ''} (${extras} folga(s) extra por pessoa, além dos dias fechados)? Isso troca as folgas padrão atuais. Os ajustes de dias específicos continuam.`, () => {
+  const idsSet = new Set(emps.map(e => e.id));
+  const nTrocas = Object.keys(E.ajustes).filter(iso => iso >= escalaSemana).reduce((n, iso) => n + Object.keys(E.ajustes[iso]).filter(id => idsSet.has(id)).length, 0);
+  openModal({
+    title: '🪄 Gerar folgas automático',
+    body: `<p class="text-sm text-slate-700 dark:text-slate-200">${escGrupo !== 'todos' ? '<b>Grupo ' + escape(grupoNome(escGrupo)) + '</b>: ' : ''}Gerar as folgas de <b>${emps.length}</b> funcionário(s), distribuindo igualmente nos dias${escGrupo === 'todos' ? ' (equilibra dentro de cada grupo)' : ''}: <b>${extras} folga(s)</b> por pessoa${cfg.diasAbertos.length < 7 ? ', além do dia fechado' : ''}. Isso troca as folgas padrão atuais.</p>
+      <label class="mt-4 flex items-start gap-2 text-sm text-slate-700 dark:text-slate-200 cursor-pointer p-2 rounded-lg border border-violet-300 bg-violet-50 dark:bg-violet-900/20">
+        <input id="escGerLimpar" type="checkbox" class="mt-0.5 w-4 h-4" checked>
+        <span><b>Apagar também as trocas feitas à mão (•)</b> desta semana em diante${nTrocas ? ` — <b>${nTrocas}</b> troca(s)` : ''}.<br><span class="text-xs text-slate-500">Se deixar desmarcado, as células com borda roxa continuam como estão e a folga nova pode não aparecer nelas.</span></span>
+      </label>`,
+    footer: `<button class="px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold" onclick="closeModal()">Cancelar</button>
+      <button id="escGerOk" class="px-4 py-2 rounded-lg bg-brand-700 hover:bg-brand-800 text-white text-sm font-semibold">🪄 Gerar folgas</button>`
+  });
+  document.getElementById('escGerOk').addEventListener('click', () => {
+    const limpar = document.getElementById('escGerLimpar').checked;
     const contPorGrupo = {};
     const idxPorGrupo = {};
     emps.forEach((e) => {
@@ -3787,7 +3858,9 @@ function escGerarAuto() {
       E.padrao[e.id] = { ...(E.padrao[e.id] || {}), participa: true, folgas: escolhidas };
     });
     cfg.baseRodizio = escSegunda(escalaSemana);
-    persist(); renderEscala(); toast('Folgas geradas', 'success');
+    const n = limpar ? escApagarAjustes(emps, 'diante') : 0;
+    persist(); closeModal(); renderEscala();
+    toast('Folgas geradas' + (n ? ` · ${n} troca(s) à mão apagada(s)` : ''), 'success');
   });
 }
 
@@ -4030,6 +4103,7 @@ function escGruposForm() {
   });
 }
 window.escPDFEscolher = escPDFEscolher;
+window.escLimparAjustes = escLimparAjustes;
 window.escGruposForm = escGruposForm;
 window.escClicar = escClicar;
 window.escGerarAuto = escGerarAuto;
