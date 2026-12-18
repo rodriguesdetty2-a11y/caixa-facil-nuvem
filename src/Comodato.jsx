@@ -35,7 +35,11 @@ const somaVendas = (vendas, de = "", ate = "") => {
 // Gás vendido que ainda não foi entregue (baixado) ao cliente
 const vendasAEntregar = (c) => (c.vendas || []).filter((v) => !v.baixa);
 // Último lançamento de venda (relatório do cliente) e dias sem lançar
-const ultimoLancamento = (c) => (c.vendas || []).reduce((u, v) => (v.data > u ? v.data : u), "");
+const ultimoLancamento = (c) => [...(c.vendas || []).map((v) => v.data), ...(c.semVenda || []).map((z) => z.data)].reduce((u, d) => (d > u ? d : u), "");
+// No dia: teve venda lançada? informou que não vendeu?
+const vendasNoDia = (c, dia) => (c.vendas || []).filter((v) => v.data === dia);
+const zeradoNoDia = (c, dia) => (c.semVenda || []).find((z) => z.data === dia);
+const ontemISO = (hoje) => new Date(new Date(hoje + "T12:00:00") - 864e5).toISOString().slice(0, 10);
 const diasDesde = (iso, hoje) => (iso ? Math.max(0, Math.round((new Date(hoje + "T12:00:00") - new Date(iso + "T12:00:00")) / 864e5)) : 0);
 const LIMITE_PADRAO = 7;
 const lerLimite = () => { try { return Number(localStorage.getItem("caixafacil_comodato_limite_rel")) || LIMITE_PADRAO; } catch { return LIMITE_PADRAO; } };
@@ -68,6 +72,8 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
   const hoje = hojeISO();
 
   const [filtro, setFiltro] = useState("todos");
+  const [diaRel, setDiaRel] = useState(() => ontemISO(hojeISO()));
+  const [diaMostrarTodos, setDiaMostrarTodos] = useState(false);
   const [busca, setBusca] = useState("");
   const [filtroVend, setFiltroVend] = useState(""); // "" = todos · "__sem__" = sem vendedor
   const nomesVendedores = useMemo(() => [...new Set([
@@ -82,6 +88,8 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
   const avisar = (m) => { setOk(m); setTimeout(() => setOk(""), 3500); };
 
   const [limiteRel, setLimiteRel] = useState(lerLimite);
+  // estava com a máquina naquele dia? (emprestado até o dia e não devolvido antes)
+  const noDia = (c, dia = diaRel) => (c.dataEmprestimo || "") <= dia && !((c.devolucoes || []).length && qtdPendente(c) <= 0 && (c.devolucoes || []).every((d) => (d.data || "") < dia));
   const mudarLimite = (n) => { setLimiteRel(n); try { localStorage.setItem("caixafacil_comodato_limite_rel", String(n)); } catch {} };
   const comStatus = useMemo(() => comodatos.map((c) => {
     const status = statusComodato(c, hoje);
@@ -97,13 +105,14 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
     vencido: comStatus.filter((c) => c.status === "vencido").length,
     entregar: comStatus.filter((c) => c.aEntregar > 0).length,
     semrel: comStatus.filter((c) => c.semRelatorio).length,
-  }), [comStatus]);
+    dia: comStatus.filter((c) => noDia(c) && !vendasNoDia(c, diaRel).length && !zeradoNoDia(c, diaRel)).length,
+  }), [comStatus, diaRel]);
   const totalAEntregar = r2(comStatus.reduce((s, c) => s + c.aEntregar, 0));
 
   const lista = useMemo(() => {
     const b = normNome(busca);
     return comStatus
-      .filter((c) => filtro === "todos" || (filtro === "semrel" ? c.semRelatorio : filtro === "entregar" ? c.aEntregar > 0 : filtro === "ativo" ? c.status !== "devolvido" : c.status === filtro))
+      .filter((c) => filtro === "todos" || (filtro === "dia" ? noDia(c) && (diaMostrarTodos || (!vendasNoDia(c, diaRel).length && !zeradoNoDia(c, diaRel))) : filtro === "semrel" ? c.semRelatorio : filtro === "entregar" ? c.aEntregar > 0 : filtro === "ativo" ? c.status !== "devolvido" : c.status === filtro))
       .filter((c) => !b || [c.cliente, c.produto, c.telefone, c.obs, c.documento, c.vendedor, c.endereco].some((x) => normNome(x).includes(b)))
       .filter((c) => !filtroVend || (filtroVend === "__sem__" ? !c.vendedor : c.vendedor === filtroVend))
       .sort((a, b2) => {
@@ -112,7 +121,7 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
         if (ordem[a.status] !== ordem[b2.status]) return ordem[a.status] - ordem[b2.status];
         return (b2.dataEmprestimo || "").localeCompare(a.dataEmprestimo || "");
       });
-  }, [comStatus, filtro, busca, filtroVend]);
+  }, [comStatus, filtro, busca, filtroVend, diaRel, diaMostrarTodos]);
 
   // Quanto de cada produto está emprestado agora
   const emprestadoPorProduto = useMemo(() => {
@@ -132,9 +141,16 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
     avisar("🗑️ Comodato excluído.");
   };
 
-  const whatsapp = (c) => {
+  const whatsapp = (c, dia) => {
     if (soDigitos(c.telefone).length < 10) { alert("Cadastre o telefone com DDD para enviar pelo WhatsApp."); return; }
-    setModal({ tipo: "whats", id: c.id });
+    setModal({ tipo: "whats", id: c.id, dia: dia || null });
+  };
+  const marcarNaoVendeu = (c, dia) => {
+    setComodatos((prev) => prev.map((x) => (x.id === c.id ? { ...x, semVenda: [...(x.semVenda || []).filter((z) => z.data !== dia), { data: dia, por: currentUser?.nome || "", em: new Date().toISOString() }] } : x)));
+    avisar(`✔️ ${c.cliente}: marcado que não vendeu em ${dataBR(dia)}`);
+  };
+  const desfazerNaoVendeu = (c, dia) => {
+    setComodatos((prev) => prev.map((x) => (x.id === c.id ? { ...x, semVenda: (x.semVenda || []).filter((z) => z.data !== dia) } : x)));
   };
 
   const imprimirLista = (modo) => {
@@ -144,7 +160,7 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
         <td>${fmtQtd(c.quantidade)} ${esc(c.unidade)} ${esc(c.produto)}</td><td>${esc(c.vendedor || "—")}</td><td>${dataBR(c.dataEmprestimo)}</td><td>${STATUS[c.status].txt}</td>
         <td class="r">${v.n ? fmtQtd(v.qtd) : "—"}</td><td class="r">${v.n ? fmt(v.valor) : "—"}</td><td class="r">${c.aEntregar > 0 ? "<b>" + fmtQtd(c.aEntregar) + "</b>" : "—"}</td><td>${c.ultimo ? dataBR(c.ultimo) + `<br><span class="sub">há ${c.diasSemLanc} dia(s)</span>` : "<b>nenhum</b>"}</td><td style="font-size:10px">${esc(c.obs || "")}</td></tr>`;
     }).join("");
-    const filtroTxt = { todos: "Todos", ativo: "Em comodato", devolvido: "Devolvidos", vencido: "Não devolvidos", entregar: "Gás a entregar", semrel: "Sem relatório" }[filtro];
+    const filtroTxt = { todos: "Todos", ativo: "Em comodato", devolvido: "Devolvidos", vencido: "Não devolvidos", entregar: "Gás a entregar", semrel: "Sem relatório", dia: `Sem lançamento em ${dataBR(diaRel)}` }[filtro];
     const vendTxt = filtroVend ? (filtroVend === "__sem__" ? "Sem vendedor" : filtroVend) : "";
     abrirImpressao(`Comodatos - ${filtroTxt}${vendTxt ? " - " + vendTxt : ""} - ${dataBR(hoje)}`, `
       <h1>📦 Comodatos — ${esc(filtroTxt)}${vendTxt ? " · Vendedor: " + esc(vendTxt) : ""}${busca ? " · busca: " + esc(busca) : ""}</h1>
@@ -187,7 +203,7 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
   const chip = (k, txt) => (
     <button key={k} onClick={() => setFiltro(k)} style={{
       ...miniBtn, padding: "8px 14px", fontSize: 13, fontWeight: 700,
-      background: filtro === k ? (k === "vencido" ? "#DC2626" : k === "entregar" ? "#D97706" : k === "semrel" ? "#9333EA" : "#4F46E5") : "#1E293B",
+      background: filtro === k ? (k === "vencido" ? "#DC2626" : k === "entregar" ? "#D97706" : k === "semrel" ? "#9333EA" : k === "dia" ? "#0E7490" : "#4F46E5") : "#1E293B",
       border: `1px solid ${filtro === k ? "transparent" : "#334155"}`,
     }}>{txt} <span style={{ opacity: 0.75 }}>({contagem[k]})</span></button>
   );
@@ -261,6 +277,7 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
         {chip("vencido", "Não Devolvidos")}
         {chip("entregar", "🚚 Gás a entregar")}
         {chip("semrel", "📋 Sem relatório")}
+        {chip("dia", "📅 Por dia")}
         <select style={{ ...inputStyle, width: 200, padding: "8px 10px", marginLeft: "auto", color: filtroVend ? "#FCD34D" : undefined }} value={filtroVend} onChange={(e) => setFiltroVend(e.target.value)} title="Filtrar por vendedor">
           <option value="">🧑‍💼 Todos os vendedores</option>
           {vendedoresUsados.map((v) => <option key={v} value={v}>🧑‍💼 {v} ({comodatos.filter((c) => c.vendedor === v).length})</option>)}
@@ -272,6 +289,30 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
           <button style={{ ...miniBtn, background: "#374151", padding: "8px 12px" }} onClick={() => imprimirLista()} title="Imprimir a lista">🖨️</button>
         </>}
       </div>
+
+      {filtro === "dia" && (() => {
+        const ativosDia = comStatus.filter((c) => noDia(c));
+        const comVenda = ativosDia.filter((c) => vendasNoDia(c, diaRel).length).length;
+        const zerados = ativosDia.filter((c) => !vendasNoDia(c, diaRel).length && zeradoNoDia(c, diaRel)).length;
+        const faltam = ativosDia.length - comVenda - zerados;
+        const h = hojeISO();
+        return (
+          <div style={{ background: "#083344", border: "1px solid #0891B2", borderRadius: 12, padding: "12px 14px", color: "#CFFAFE", display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 700 }}>
+              📅 Dia do relatório
+              <input type="date" value={diaRel} max={h} onChange={(e) => e.target.value && setDiaRel(e.target.value)} style={{ ...inputStyle, width: "auto", padding: "6px 10px" }} />
+            </label>
+            <button style={{ ...miniBtn, background: diaRel === ontemISO(h) ? "#0891B2" : "#1E293B", border: "1px solid #334155" }} onClick={() => setDiaRel(ontemISO(h))}>Ontem</button>
+            <button style={{ ...miniBtn, background: diaRel === h ? "#0891B2" : "#1E293B", border: "1px solid #334155" }} onClick={() => setDiaRel(h)}>Hoje</button>
+            <span style={{ fontSize: 13 }}>
+              ✅ <b>{comVenda}</b> com venda · ✔️ <b>{zerados}</b> não vendeu · <b style={{ color: faltam ? "#FDBA74" : "#6EE7B7" }}>⚠️ {faltam} sem relatório</b>
+            </span>
+            <label style={{ marginLeft: "auto", fontSize: 12, display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+              <input type="checkbox" checked={diaMostrarTodos} onChange={(e) => setDiaMostrarTodos(e.target.checked)} /> Mostrar também quem já lançou
+            </label>
+          </div>
+        );
+      })()}
 
       {/* LISTA */}
       <div style={card}>
@@ -321,7 +362,33 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
                         );
                       })()}
                     </div>
-                    {c.status !== "devolvido" && (() => {
+                    {filtro === "dia" && (() => {
+                      const vd = vendasNoDia(c, diaRel), z = zeradoNoDia(c, diaRel);
+                      const qtd = r2(vd.reduce((t, v) => t + (Number(v.quantidade) || 0), 0));
+                      return (
+                        <div style={{ flex: "0 0 auto", minWidth: 200, background: vd.length ? "#052e16" : z ? "#1E293B" : "#431407", border: `1px solid ${vd.length ? "#10B981" : z ? "#475569" : "#FB923C"}`, borderRadius: 10, padding: "8px 12px" }}>
+                          <div style={{ fontSize: 10, color: "#94A3B8", textTransform: "uppercase" }}>📅 Dia {dataBR(diaRel)}</div>
+                          {vd.length ? (
+                            <div style={{ fontSize: 14, fontWeight: 900, color: "#34D399" }}>✅ Vendeu {fmtQtd(qtd)} gás</div>
+                          ) : z ? (
+                            <>
+                              <div style={{ fontSize: 14, fontWeight: 900, color: "#CBD5E1" }}>✔️ Não vendeu</div>
+                              <div style={{ fontSize: 10, color: "#64748B" }}>marcado por {z.por || "-"}</div>
+                              <button style={{ ...miniBtn, background: "#374151", marginTop: 6, fontSize: 11 }} onClick={() => desfazerNaoVendeu(c, diaRel)}>↩️ Desfazer</button>
+                            </>
+                          ) : (
+                            <>
+                              <div style={{ fontSize: 14, fontWeight: 900, color: "#FDBA74" }}>⚠️ Sem relatório</div>
+                              <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+                                {c.telefone && <button style={{ ...miniBtn, background: "#16A34A", fontSize: 11 }} onClick={() => whatsapp(c, diaRel)}>💬 Pedir relatório</button>}
+                                <button style={{ ...miniBtn, background: "#475569", fontSize: 11 }} onClick={() => marcarNaoVendeu(c, diaRel)} title="O cliente informou que não vendeu nesse dia">✔️ Não vendeu</button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })()}
+                    {filtro !== "dia" && c.status !== "devolvido" && (() => {
                       const alerta = c.semRelatorio;
                       const cor = !c.ultimo ? "#F472B6" : alerta ? "#FB923C" : "#34D399";
                       return (
@@ -370,7 +437,7 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
           onFechar={() => setModal(null)} onSalvo={(m) => { setModal(null); avisar(m); }} />
       )}
       {modal?.tipo === "whats" && comStatus.find((x) => x.id === modal.id) && (
-        <FormWhats comodato={comStatus.find((x) => x.id === modal.id)} empresa={empresa} hoje={hoje} onFechar={() => setModal(null)} />
+        <FormWhats comodato={comStatus.find((x) => x.id === modal.id)} empresa={empresa} hoje={hoje} dia={modal.dia} onFechar={() => setModal(null)} />
       )}
       {modal?.tipo === "baixa" && (
         <FormBaixa comodato={comodatos.find((x) => x.id === modal.id)} comodatos={comodatos} setComodatos={setComodatos} currentUser={currentUser}
@@ -1069,20 +1136,22 @@ function modeloSalvo(k) {
   try { return localStorage.getItem(chaveModelo(k)) || MODELOS_WHATS[k].texto; } catch { return MODELOS_WHATS[k].texto; }
 }
 
-function FormWhats({ comodato, empresa, hoje, onFechar }) {
+function FormWhats({ comodato, empresa, hoje, onFechar, dia = null }) {
   const [tipo, setTipo] = useState("relatorio");
   const [modelo, setModelo] = useState(() => modeloSalvo("relatorio"));
   const [aviso, setAviso] = useState("");
 
-  const ultimaVenda = (comodato.vendas || []).reduce((u, v) => (v.data > u ? v.data : u), "");
+  const ultimaVenda = ultimoLancamento(comodato);
   const campos = {
     cliente: comodato.cliente,
     empresa: empresa?.nome || "a empresa",
     produto: (comodato.produto || "").toLowerCase().replace(/^\w/, (x) => x.toUpperCase()),
-    desde: ultimaVenda ? `desde o último relatório (${dataBR(ultimaVenda)})` : `desde ${dataBR(comodato.dataEmprestimo)}`,
+    desde: dia ? `do dia ${dataBR(dia)}` : ultimaVenda ? `desde o último relatório (${dataBR(ultimaVenda)})` : `desde ${dataBR(comodato.dataEmprestimo)}`,
     ultimo: ultimaVenda ? dataBR(ultimaVenda) : "nenhum",
     dias: String(diasDesde(ultimaVenda || comodato.dataEmprestimo, hoje)),
-    situacao: ultimaVenda
+    situacao: dia
+      ? `Não recebemos o relatório de vendas do dia ${dataBR(dia)}.${ultimaVenda && ultimaVenda !== dia ? ` O último que recebemos foi em ${dataBR(ultimaVenda)}.` : ""}`
+      : ultimaVenda
       ? `O último relatório de vendas que recebemos foi em ${dataBR(ultimaVenda)}${diasDesde(ultimaVenda, hoje) > 0 ? ` (há ${diasDesde(ultimaVenda, hoje)} dia${diasDesde(ultimaVenda, hoje) > 1 ? "s" : ""})` : ""}.`
       : `Ainda não recebemos nenhum relatório de vendas desde que a máquina foi entregue, em ${dataBR(comodato.dataEmprestimo)}.`,
     vendedor: comodato.vendedor ? comodato.vendedor.charAt(0) + comodato.vendedor.slice(1).toLowerCase() : "",
