@@ -294,6 +294,7 @@ const defaultState = () => ({
   bonificacoes: [],    // {id, employeeId, data, valor, motivo, obs}
   ferias: [],          // {id, employeeId, dataPagamento, periodoInicio, periodoFim, valorFerias, valorTerco, obs}
   decimoFechados: {},  // { '2026': { em, por } } — 13º do ano travado
+  ponto: {},           // cartão de ponto: { config, nomes, mapa, batidas, edit, cargaEmp }
   escala: {},          // { config, padrao: {empId:{participa, folgas:[dias]}}, ajustes: {'YYYY-MM-DD':{empId:'T'|'F'}} }
   decimo: [],          // {id, employeeId, ano, parcela ('1'|'2'|'unica'), data, avos, valorBruto, adiantamento, inss, outros, outrosDesc, obs}
   cheques: [],         // {id, numero, banco, agencia, conta, valor, dataEmissao, dataVencimento, emitenteNome, emitenteCpf, motivoDevolucao, obs, status, entregas:[{id, data, tipoPessoa, employeeId?, nome, cpf, motivo, obs}], quitacao?:{data, forma, obs}}
@@ -520,6 +521,7 @@ const ROUTES = [
   { path: '#/ferias',      title: 'Férias',             subtitle: 'Recibos de férias',            icon: 'sun',              render: renderFerias },
   { path: '#/decimo',      title: 'Décimo Terceiro',    subtitle: '1ª e 2ª parcela — separado da folha', icon: 'gift',     render: renderDecimo },
   { path: '#/escala',      title: 'Escala 5x2',         subtitle: 'Folgas da semana — clique para trocar', icon: 'calendar-days', render: renderEscala },
+  { path: '#/ponto',       title: 'Cartão de Ponto',    subtitle: 'Batidas do relógio × escala — horas da semana', icon: 'clock', render: renderPonto },
   { path: '#/cheques',     title: 'Cheques',            subtitle: 'Cheques devolvidos e entregas',icon: 'file-text',        render: renderCheques },
   { path: '#/recibos',     title: 'Recibos',            subtitle: 'Pagamento, adiantamento, vale, PIX', icon: 'file-text',  render: renderRecibos },
   { path: '#/fardamentos', title: 'Fardamentos',        subtitle: 'Estoque e entregas para funcionários', icon: 'shirt',     render: renderFardamentos },
@@ -4109,6 +4111,408 @@ window.escClicar = escClicar;
 window.escGerarAuto = escGerarAuto;
 window.escFolgasForm = escFolgasForm;
 window.escConfig = escConfig;
+/* ==========================================================
+   CARTÃO DE PONTO — importa o TXT do relógio (ALOG_001.txt)
+   O relógio marca tudo como "1" (não diz se é entrada ou saída),
+   então as batidas do dia são lidas em ordem: entrada, saída, entrada, saída...
+   state.ponto = {
+     config: { cargaSemanal: 44, dedupMin: 10, almocoMin: 120, almocoAcimaDe: 8, descontarAlmoco: true },
+     nomes:   { EnNo: 'NOME NO RELÓGIO' },
+     mapa:    { EnNo: empId },
+     batidas: { EnNo: { 'YYYY-MM-DD': ['07:20', '17:40', ...] } },   // importado
+     edit:    { empId: { 'YYYY-MM-DD': { batidas: ['07:20', ...] | null, obs, abonoMin } } },
+     cargaEmp:{ empId: horas }
+   }
+   ========================================================== */
+let pontoSemana = escSegunda(todayISO());
+let pontoGrupo = 'todos';
+
+function pontoCfg() {
+  if (!state.ponto || typeof state.ponto !== 'object') state.ponto = {};
+  const p = state.ponto;
+  p.config = Object.assign({ cargaSemanal: 44, dedupMin: 10, almocoMin: 120, almocoAcimaDe: 8, descontarAlmoco: true }, p.config || {});
+  p.nomes = p.nomes || {}; p.mapa = p.mapa || {}; p.batidas = p.batidas || {}; p.edit = p.edit || {}; p.cargaEmp = p.cargaEmp || {};
+  return p;
+}
+const pMin = (hhmm) => { const [h, m] = String(hhmm || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+const pHHMM = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+const pHoras = (min) => { const s = min < 0 ? '−' : ''; const a = Math.abs(Math.round(min)); return `${s}${Math.floor(a / 60)}h${String(a % 60).padStart(2, '0')}`; };
+const pNorm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+/* Lê o arquivo do relógio (UTF-16 ou UTF-8, separado por TAB ou ;) */
+function pontoLerTexto(buf) {
+  const b = new Uint8Array(buf);
+  let txt;
+  if (b[0] === 0xFF && b[1] === 0xFE) txt = new TextDecoder('utf-16le').decode(b);
+  else if (b[0] === 0xFE && b[1] === 0xFF) txt = new TextDecoder('utf-16be').decode(b);
+  else if (b.length > 3 && b[1] === 0 && b[3] === 0) txt = new TextDecoder('utf-16le').decode(b);
+  else txt = new TextDecoder('utf-8').decode(b);
+  const linhas = txt.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
+  if (!linhas.length) return [];
+  const sep = linhas[0].includes('\t') ? '\t' : (linhas[0].includes(';') ? ';' : ',');
+  const cab = linhas[0].split(sep).map(c => c.trim().toLowerCase());
+  const iEn = cab.indexOf('enno'), iNome = cab.indexOf('name'), iData = cab.findIndex(c => c.startsWith('datetime') || c === 'data' || c === 'date');
+  if (iEn < 0 || iData < 0) throw new Error('Arquivo não parece ser do relógio de ponto (faltam as colunas EnNo e DateTime).');
+  const out = [];
+  for (const l of linhas.slice(1)) {
+    const c = l.split(sep);
+    const en = String(c[iEn] || '').trim(), dt = String(c[iData] || '').trim();
+    const m = dt.match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})/) || dt.match(/(\d{2})\/(\d{2})\/(\d{4}) (\d{1,2}):(\d{2})/);
+    if (!en || !m) continue;
+    const iso = m[1].length === 4 ? `${m[1]}-${m[2]}-${m[3]}` : `${m[3]}-${m[2]}-${m[1]}`;
+    out.push({ en, nome: String(c[iNome] || '').trim(), data: iso, hora: `${m[4].padStart(2, '0')}:${m[5]}` });
+  }
+  return out;
+}
+
+/* Liga automaticamente o nome do relógio ao funcionário cadastrado */
+function pontoAutoMapa(p) {
+  const emps = empsTodos();
+  const lev = (a, b) => { const d = Array.from({ length: a.length + 1 }, (_, i) => [i]); for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + (a[i-1] === b[j-1] ? 0 : 1)); return d[a.length][b.length]; };
+  const usados = new Set(Object.values(p.mapa));
+  let n = 0;
+  Object.entries(p.nomes).forEach(([en, nome]) => {
+    if (p.mapa[en]) return;
+    const N = pNorm(nome); if (!N) return;
+    const tent = [
+      e => pNorm(e.name).startsWith(N),
+      e => pNorm(e.name).replace(/ /g, '').startsWith(N.replace(/ /g, '')),
+      e => pNorm(e.name).split(' ')[0] === N.split(' ')[0],
+      e => pNorm(e.name).split(' ').includes(N.split(' ')[0]),
+      e => N.split(' ')[0].length >= 5 && lev(pNorm(e.name).split(' ')[0], N.split(' ')[0]) <= 1,
+    ];
+    for (const t of tent) {
+      const c = emps.filter(e => !usados.has(e.id) && t(e));
+      if (c.length === 1) { p.mapa[en] = c[0].id; usados.add(c[0].id); n++; return; }
+      if (c.length > 1) {
+        const ativos = c.filter(e => !e.inativo);
+        if (ativos.length === 1) { p.mapa[en] = ativos[0].id; usados.add(ativos[0].id); n++; }
+        return;
+      }
+    }
+  });
+  return n;
+}
+
+function pontoImportar(input) {
+  const f = input.files && input.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const regs = pontoLerTexto(r.result);
+      if (!regs.length) { toast('Nenhuma batida encontrada no arquivo', 'error'); return; }
+      const p = pontoCfg();
+      let novas = 0;
+      regs.forEach(x => {
+        p.nomes[x.en] = x.nome || p.nomes[x.en] || ('Nº ' + x.en);
+        const dias = p.batidas[x.en] = p.batidas[x.en] || {};
+        const l = dias[x.data] = dias[x.data] || [];
+        if (!l.includes(x.hora)) { l.push(x.hora); l.sort(); novas++; }
+      });
+      const ligados = pontoAutoMapa(p);
+      const datas = regs.map(x => x.data).sort();
+      pontoSemana = escSegunda(datas[datas.length - 1]);
+      persist(); renderPonto();
+      toast(`${regs.length} batidas lidas (${novas} novas) · ${fmtDate(datas[0])} a ${fmtDate(datas[datas.length - 1])}${ligados ? ` · ${ligados} nome(s) ligados` : ''}`, 'success');
+      if (Object.keys(p.nomes).some(en => !p.mapa[en])) setTimeout(pontoMapaForm, 400);
+    } catch (e) { toast(e.message || 'Não deu para ler o arquivo', 'error'); }
+    input.value = '';
+  };
+  r.readAsArrayBuffer(f);
+}
+
+/* Batidas de um funcionário num dia (editadas têm prioridade) */
+function pontoBatidas(empId, iso) {
+  const p = pontoCfg();
+  const ed = p.edit[empId]?.[iso];
+  if (ed && Array.isArray(ed.batidas)) return { lista: ed.batidas.slice().sort(), editado: true };
+  const ens = Object.keys(p.mapa).filter(en => p.mapa[en] === empId);
+  const todas = [...new Set(ens.flatMap(en => p.batidas[en]?.[iso] || []))].sort();
+  return { lista: todas, editado: false };
+}
+/* Calcula o dia: remove batida repetida, junta em pares, desconta almoço se só bateu 2 vezes */
+function pontoDia(emp, iso) {
+  const p = pontoCfg(), cfg = p.config;
+  const { lista, editado } = pontoBatidas(emp.id, iso);
+  const limpas = [];
+  lista.forEach(h => { if (!limpas.length || pMin(h) - pMin(limpas[limpas.length - 1]) > cfg.dedupMin) limpas.push(h); });
+  let min = 0;
+  for (let i = 0; i + 1 < limpas.length; i += 2) min += Math.max(0, pMin(limpas[i + 1]) - pMin(limpas[i]));
+  let almoco = 0;
+  if (cfg.descontarAlmoco && limpas.length === 2 && min >= cfg.almocoAcimaDe * 60) { almoco = cfg.almocoMin; min -= almoco; }
+  const ed = p.edit[emp.id]?.[iso] || {};
+  const abono = Number(ed.abonoMin) || 0;
+  const esc = escStatus(emp, iso);
+  const impar = limpas.length % 2 === 1;
+  let situ = 'ok';
+  if (esc === 'FE') situ = 'ferias';
+  else if (!limpas.length) situ = abono ? 'abonado' : (esc === 'T' ? 'falta' : 'folga');
+  else if (impar) situ = 'incompleto';
+  else if (esc === 'F' || esc === 'X') situ = 'extra';
+  return { batidas: limpas, repetidas: lista.length - limpas.length, min: Math.max(0, min) + abono, trabalhado: Math.max(0, min), almoco, abono, esc, situ, impar, editado, obs: ed.obs || '' };
+}
+const pontoCarga = (empId) => Number(pontoCfg().cargaEmp[empId]) || Number(pontoCfg().config.cargaSemanal) || 44;
+function pontoEmps(ini) {
+  const p = pontoCfg();
+  const ligados = new Set(Object.values(p.mapa));
+  const base = escEmps(ini);
+  const extras = empsTodos().filter(e => ligados.has(e.id) && !base.includes(e) && !e.inativo);
+  return [...base, ...extras].sort(cmpNome);
+}
+
+function renderPonto() {
+  const p = pontoCfg(), cfg = p.config;
+  const ini = pontoSemana;
+  const dias = Array.from({ length: 7 }, (_, i) => escAddDias(ini, i));
+  const todos = pontoEmps(ini);
+  const grupos = Array.from(new Set(todos.map(grupoDe))).sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
+  if (pontoGrupo !== 'todos' && !grupos.includes(pontoGrupo)) pontoGrupo = 'todos';
+  const emps = pontoGrupo === 'todos' ? todos : todos.filter(e => grupoDe(e) === pontoGrupo);
+  const semLigar = Object.keys(p.nomes).filter(en => !p.mapa[en]);
+  const temDados = Object.keys(p.batidas).length > 0;
+  const hoje = todayISO();
+  const nomesDia = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+  const estilo = {
+    ok:         'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200',
+    incompleto: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200 ring-2 ring-amber-400',
+    falta:      'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-200',
+    extra:      'bg-violet-100 text-violet-800 dark:bg-violet-900/40 dark:text-violet-200',
+    folga:      'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500',
+    ferias:     'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-200',
+    abonado:    'bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-200',
+  };
+  const celula = (e, iso) => {
+    const d = pontoDia(e, iso);
+    const futuro = iso > hoje;
+    let topo;
+    if (d.situ === 'ferias') topo = 'Férias';
+    else if (d.situ === 'falta') topo = futuro ? 'Escalado' : 'FALTA';
+    else if (d.situ === 'folga') topo = d.esc === 'X' ? 'Fechado' : 'Folga';
+    else if (d.situ === 'abonado') topo = 'Abonado ' + pHoras(d.abono);
+    else topo = pHoras(d.min) + (d.situ === 'incompleto' ? ' ⚠️' : '');
+    const cls = futuro && d.situ === 'falta' ? estilo.folga : estilo[d.situ];
+    const sub = d.batidas.length ? d.batidas.join(' ') : '';
+    const tip = [d.batidas.length ? 'Batidas: ' + d.batidas.join(', ') : 'Sem batida', d.almoco ? `Descontado almoço de ${pHoras(d.almoco)} (só 2 batidas)` : '', d.repetidas ? `${d.repetidas} batida(s) repetida(s) ignorada(s)` : '', d.impar ? 'Número ímpar de batidas: falta uma entrada ou saída' : '', d.situ === 'extra' ? 'Trabalhou em dia de folga/fechado na escala' : '', d.abono ? 'Abono: ' + pHoras(d.abono) : '', d.obs ? 'Obs: ' + d.obs : '', d.editado ? 'Batidas corrigidas à mão' : ''].filter(Boolean).join('\n');
+    return `<td class="p-1"><button onclick="pontoDiaForm('${e.id}','${iso}')" title="${escape(tip)}" class="w-full rounded-md px-1 py-1.5 text-[11px] font-bold ${cls} ${d.editado || d.obs ? 'outline outline-2 outline-offset-1 outline-blue-400' : ''} hover:opacity-80">
+      <div>${topo}${d.almoco ? '<span class="font-normal opacity-70">*</span>' : ''}</div>${sub ? `<div class="font-mono font-normal text-[9px] opacity-80 leading-tight">${sub}</div>` : ''}</button></td>`;
+  };
+  const linhas = emps.map(e => {
+    const ds = dias.map(iso => pontoDia(e, iso));
+    const total = ds.reduce((s, d) => s + d.min, 0);
+    const meta = pontoCarga(e.id) * 60;
+    const saldo = total - meta;
+    const faltas = ds.filter((d, i) => d.situ === 'falta' && dias[i] <= hoje).length;
+    const incomp = ds.filter(d => d.situ === 'incompleto').length;
+    const ok = Math.abs(saldo) < 1;
+    return `<tr class="border-b border-slate-100 dark:border-slate-800">
+      <td class="px-3 py-2 min-w-[180px]"><div class="font-semibold text-sm text-brand-800 dark:text-white">${escape(e.name)}</div>
+        <div class="text-[11px] text-slate-500">${escape(e.cargo || '')}${grupoDe(e) ? ' · ' + escape(grupoDe(e)) : ''}${faltas ? ` · <b class="text-red-600">${faltas} falta(s)</b>` : ''}${incomp ? ` · <b class="text-amber-600">${incomp} incompleto(s)</b>` : ''}</div></td>
+      ${dias.map(iso => celula(e, iso)).join('')}
+      <td class="px-2 py-2 text-right font-mono font-bold text-sm">${pHoras(total)}</td>
+      <td class="px-2 py-2 text-right font-mono text-xs text-slate-500"><button onclick="pontoCargaForm('${e.id}')" class="hover:underline" title="Mudar a carga semanal deste funcionário">${pHoras(meta)}</button></td>
+      <td class="px-2 py-2 text-right font-mono font-bold text-sm ${ok ? 'text-emerald-600' : saldo > 0 ? 'text-blue-600' : 'text-red-600'}">${ok ? '✅' : (saldo > 0 ? '+' : '') + pHoras(saldo)}</td>
+    </tr>`;
+  }).join('');
+  const chipG = (g, txt) => `<button onclick="pontoGrupo='${escape(g)}';renderPonto()" class="px-3 py-1.5 rounded-full text-xs font-semibold border ${pontoGrupo === g ? 'bg-violet-600 text-white border-violet-600' : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700'}">${txt}</button>`;
+
+  document.getElementById('page').innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+      <div class="flex items-center gap-2">
+        <button onclick="pontoSemana=escAddDias(pontoSemana,-7);renderPonto()" class="px-3 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 font-bold">◀</button>
+        <div class="px-4 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold text-sm">Semana ${fmtDate(dias[0])} a ${fmtDate(dias[6])}</div>
+        <button onclick="pontoSemana=escAddDias(pontoSemana,7);renderPonto()" class="px-3 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 font-bold">▶</button>
+        <button onclick="pontoSemana=escSegunda(todayISO());renderPonto()" class="px-3 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold">Hoje</button>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <label class="px-3 py-2 rounded-lg bg-accent-500 hover:bg-accent-600 text-white text-sm font-semibold flex items-center gap-1 cursor-pointer"><i data-lucide="upload" class="w-4 h-4"></i> Importar TXT do relógio
+          <input type="file" accept=".txt,.csv,.dat,text/plain" class="hidden" onchange="pontoImportar(this)"></label>
+        <button onclick="pontoMapaForm()" class="px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="link" class="w-4 h-4"></i> Nomes do relógio</button>
+        <button onclick="pontoConfigForm()" class="px-3 py-2 rounded-lg bg-slate-600 hover:bg-slate-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="settings" class="w-4 h-4"></i> Configurar</button>
+        <button onclick="pontoPDF()" class="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="printer" class="w-4 h-4"></i> PDF Semana</button>
+      </div>
+    </div>
+    ${!temDados ? `<div class="mb-4 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 p-8 text-center">
+      <div class="text-4xl mb-2">⏱️</div><div class="font-display font-bold text-lg">Nenhuma batida importada ainda</div>
+      <div class="text-sm text-slate-500 mt-1">Tire o arquivo <b>ALOG_001.txt</b> do relógio de ponto (pendrive) e clique em <b>Importar TXT do relógio</b>.<br>Pode importar de novo sempre que quiser: as batidas repetidas são ignoradas.</div></div>` : ''}
+    ${semLigar.length ? `<div class="mb-4 rounded-xl border border-violet-300 bg-violet-50 dark:bg-violet-900/20 p-3 text-sm text-violet-800 dark:text-violet-200 flex flex-wrap items-center gap-2">
+      🔗 ${semLigar.length} nome(s) do relógio ainda não ligado(s) a um funcionário: ${semLigar.map(en => '<b>' + escape(p.nomes[en]) + '</b>').join(', ')}.
+      <button onclick="pontoMapaForm()" class="ml-auto px-3 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold">Ligar nomes</button></div>` : ''}
+    ${grupos.length > 1 ? `<div class="flex flex-wrap items-center gap-2 mb-3"><span class="text-xs font-semibold text-slate-500 uppercase">Mostrar:</span>
+      ${chipG('todos', `Todos (${todos.length})`)}${grupos.map(g => chipG(g, `${escape(grupoNome(g))} (${todos.filter(e => grupoDe(e) === g).length})`)).join('')}</div>` : ''}
+    <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead><tr class="bg-brand-800 text-white text-xs">
+          <th class="text-left px-3 py-3">Funcionário</th>
+          ${dias.map(iso => `<th class="px-1 py-2 text-center ${iso === hoje ? 'bg-accent-500' : ''}">${nomesDia[escParse(iso).getDay()]}<br><span class="font-normal opacity-80">${iso.slice(8)}/${iso.slice(5, 7)}</span></th>`).join('')}
+          <th class="px-2 py-3 text-right">Total</th><th class="px-2 py-3 text-right">Meta</th><th class="px-2 py-3 text-right">Saldo</th>
+        </tr></thead>
+        <tbody>${linhas || `<tr><td colspan="11" class="text-center py-8 text-slate-500">Nenhum funcionário nesta semana.</td></tr>`}</tbody>
+      </table>
+      <div class="px-4 py-3 text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-100 dark:border-slate-800">
+        <span><b class="text-emerald-600">Verde</b> = horas do dia</span>
+        <span><b class="text-amber-600">⚠️ Amarelo</b> = falta bater entrada ou saída</span>
+        <span><b class="text-red-600">FALTA</b> = escalado e não bateu</span>
+        <span><b class="text-violet-600">Roxo</b> = bateu em dia de folga/fechado</span>
+        <span><b>*</b> = só 2 batidas: descontado ${pHoras(cfg.almocoMin)} de almoço</span>
+        <span><b class="text-blue-600">Contorno azul</b> = corrigido à mão / com observação</span>
+        <span>Clique no dia para ver ou corrigir as batidas. Meta semanal: ${cfg.cargaSemanal}h (clique na meta para mudar de uma pessoa).</span>
+      </div>
+    </div>`;
+  if (window.lucide) lucide.createIcons();
+}
+
+function pontoMapaForm() {
+  const p = pontoCfg();
+  const ens = Object.keys(p.nomes).sort((a, b) => Number(a) - Number(b));
+  if (!ens.length) { toast('Importe o arquivo do relógio primeiro', 'warn'); return; }
+  const emps = empsTodos();
+  openModal({
+    title: '🔗 Nomes do relógio × funcionários',
+    body: `<p class="text-sm text-slate-600 dark:text-slate-300 mb-3">O relógio usa nomes curtos. Confira a qual funcionário cada um pertence.</p>
+      <div class="flex flex-col gap-2 max-h-[55vh] overflow-y-auto">
+      ${ens.map(en => `<div class="flex items-center gap-2">
+        <div class="w-48 text-sm"><span class="text-xs text-slate-400">nº ${escape(en)}</span> <b>${escape(p.nomes[en])}</b></div>
+        <select data-en="${escape(en)}" class="pontoMapaSel ${inp()} flex-1">
+          <option value="">— não ligar —</option>
+          ${emps.map(e => `<option value="${e.id}" ${p.mapa[en] === e.id ? 'selected' : ''}>${escape(e.name)}${e.inativo ? ' (inativo)' : ''}</option>`).join('')}
+        </select></div>`).join('')}
+      </div>`,
+    footer: `<button class="px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold" onclick="closeModal()">Cancelar</button>
+      <button id="pontoMapaOk" class="px-4 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold">Salvar</button>`
+  });
+  document.getElementById('pontoMapaOk').addEventListener('click', () => {
+    document.querySelectorAll('.pontoMapaSel').forEach(s => { if (s.value) p.mapa[s.dataset.en] = s.value; else delete p.mapa[s.dataset.en]; });
+    persist(); closeModal(); renderPonto(); toast('Nomes ligados', 'success');
+  });
+}
+
+function pontoConfigForm() {
+  const c = pontoCfg().config;
+  openModal({
+    title: '⚙️ Configurar cartão de ponto',
+    body: `<div class="grid grid-cols-2 gap-3">
+      ${fld('Carga semanal (horas)', `<input id="pcCarga" type="number" step="0.5" value="${c.cargaSemanal}" class="${inp()}">`)}
+      ${fld('Ignorar batida repetida em até (min)', `<input id="pcDedup" type="number" value="${c.dedupMin}" class="${inp()}">`)}
+      <label class="col-span-2 flex items-center gap-2 text-sm"><input id="pcAlm" type="checkbox" ${c.descontarAlmoco ? 'checked' : ''}> Quando a pessoa só bate <b>entrada e saída</b> (2 batidas), descontar o almoço</label>
+      ${fld('Almoço a descontar (min)', `<input id="pcAlmMin" type="number" value="${c.almocoMin}" class="${inp()}">`)}
+      ${fld('Só se o dia passar de (horas)', `<input id="pcAlmAcima" type="number" step="0.5" value="${c.almocoAcimaDe}" class="${inp()}">`)}
+    </div>
+    <p class="text-xs text-slate-500 mt-3">Ex.: entrou 07:20 e saiu 17:40 (só 2 batidas) = 10h20 − 2h de almoço = 8h20. No sábado (07:20 às 13:00) não desconta, porque não passa de 8h.</p>`,
+    footer: `<button class="px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold" onclick="closeModal()">Cancelar</button>
+      <button id="pcOk" class="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-semibold">Salvar</button>`
+  });
+  document.getElementById('pcOk').addEventListener('click', () => {
+    Object.assign(c, { cargaSemanal: Number(document.getElementById('pcCarga').value) || 44, dedupMin: Number(document.getElementById('pcDedup').value) || 0,
+      descontarAlmoco: document.getElementById('pcAlm').checked, almocoMin: Number(document.getElementById('pcAlmMin').value) || 0, almocoAcimaDe: Number(document.getElementById('pcAlmAcima').value) || 0 });
+    persist(); closeModal(); renderPonto();
+  });
+}
+
+function pontoCargaForm(empId) {
+  const e = state.employees.find(x => x.id === empId); if (!e) return;
+  const p = pontoCfg();
+  openModal({
+    title: 'Carga semanal — ' + escape(e.name),
+    body: `${fld('Horas por semana (vazio = padrão de ' + p.config.cargaSemanal + 'h)', `<input id="pcEmp" type="number" step="0.5" value="${p.cargaEmp[empId] ?? ''}" class="${inp()}">`)}`,
+    footer: `<button class="px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold" onclick="closeModal()">Cancelar</button>
+      <button id="pcEmpOk" class="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-semibold">Salvar</button>`
+  });
+  document.getElementById('pcEmpOk').addEventListener('click', () => {
+    const v = document.getElementById('pcEmp').value;
+    if (v === '') delete p.cargaEmp[empId]; else p.cargaEmp[empId] = Number(v);
+    persist(); closeModal(); renderPonto();
+  });
+}
+
+function pontoDiaForm(empId, iso) {
+  const e = state.employees.find(x => x.id === empId); if (!e) return;
+  const p = pontoCfg();
+  const d = pontoDia(e, iso);
+  const ed = p.edit[empId]?.[iso] || {};
+  const importadas = (() => { const ens = Object.keys(p.mapa).filter(en => p.mapa[en] === empId); return [...new Set(ens.flatMap(en => p.batidas[en]?.[iso] || []))].sort(); })();
+  const escTxt = { T: 'Trabalha', F: 'Folga', X: 'Fechado', FE: 'Férias', I: '—' }[d.esc];
+  openModal({
+    title: `${escape(e.name)} · ${fmtDate(iso)}`,
+    body: `<div class="text-sm mb-3">Na escala: <b>${escTxt}</b> · Horas do dia: <b>${pHoras(d.min)}</b>${d.almoco ? ` (já descontado ${pHoras(d.almoco)} de almoço)` : ''}</div>
+      <div class="text-xs text-slate-500 mb-1">Batidas do relógio: <span class="font-mono">${importadas.join('  ') || 'nenhuma'}</span></div>
+      ${fld('Batidas do dia (separe por espaço, ex.: 07:20 11:30 13:30 17:40)', `<input id="pdBat" class="${inp()} font-mono" value="${escape((ed.batidas || d.batidas).join(' '))}">`)}
+      <div class="grid grid-cols-2 gap-3 mt-3">
+        ${fld('Abonar horas (atestado, folga paga…)', `<input id="pdAbono" placeholder="ex.: 08:00" class="${inp()}" value="${ed.abonoMin ? pHHMM(ed.abonoMin) : ''}">`)}
+        ${fld('Observação', `<input id="pdObs" class="${inp()}" value="${escape(ed.obs || '')}">`)}
+      </div>
+      <p class="text-xs text-slate-500 mt-2">A ordem é sempre: entrada, saída, entrada, saída. Se faltou uma batida, digite a hora que a pessoa disse.</p>`,
+    footer: `${ed.batidas || ed.obs || ed.abonoMin ? `<button id="pdVoltar" class="mr-auto px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold">↩️ Voltar ao relógio</button>` : ''}
+      <button class="px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold" onclick="closeModal()">Cancelar</button>
+      <button id="pdOk" class="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-semibold">Salvar</button>`
+  });
+  const salvar = (novo) => {
+    p.edit[empId] = p.edit[empId] || {};
+    if (novo) p.edit[empId][iso] = novo; else delete p.edit[empId][iso];
+    if (!Object.keys(p.edit[empId]).length) delete p.edit[empId];
+    persist(); closeModal(); renderPonto();
+  };
+  document.getElementById('pdOk').addEventListener('click', () => {
+    const txt = document.getElementById('pdBat').value.trim();
+    const lista = (txt.match(/\d{1,2}[:h.]\d{2}/g) || []).map(h => { const [a, b] = h.split(/[:h.]/); return `${a.padStart(2, '0')}:${b}`; }).sort();
+    const mesmo = lista.join(' ') === importadas.join(' ');
+    const ab = document.getElementById('pdAbono').value.trim();
+    const abonoMin = ab ? (ab.includes(':') || ab.includes('h') ? pMin(ab.replace('h', ':')) : Math.round(Number(ab.replace(',', '.')) * 60)) : 0;
+    const obs = document.getElementById('pdObs').value.trim();
+    const novo = {};
+    if (!mesmo) novo.batidas = lista;
+    if (abonoMin) novo.abonoMin = abonoMin;
+    if (obs) novo.obs = obs;
+    salvar(Object.keys(novo).length ? novo : null);
+  });
+  document.getElementById('pdVoltar')?.addEventListener('click', () => salvar(null));
+}
+
+function pontoPDF() {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ orientation: 'landscape' });
+  const dias = Array.from({ length: 7 }, (_, i) => escAddDias(pontoSemana, i));
+  const todos = pontoEmps(pontoSemana);
+  const emps = pontoGrupo === 'todos' ? todos : todos.filter(e => grupoDe(e) === pontoGrupo);
+  let titulo = `CARTÃO DE PONTO · SEMANA ${fmtDate(dias[0])} A ${fmtDate(dias[6])}`;
+  if (pontoGrupo !== 'todos') titulo += ' · ' + grupoNome(pontoGrupo);
+  reciboHeader(doc, titulo);
+  const nomesDia = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  const body = emps.map(e => {
+    const ds = dias.map(iso => pontoDia(e, iso));
+    const total = ds.reduce((s, d) => s + d.min, 0), meta = pontoCarga(e.id) * 60, saldo = total - meta;
+    return [e.name, ...ds.map((d, i) => {
+      if (d.situ === 'ferias') return 'Férias';
+      if (d.situ === 'falta') return dias[i] > todayISO() ? '' : 'FALTA';
+      if (d.situ === 'folga') return d.esc === 'X' ? '-' : 'Folga';
+      return `${pHoras(d.min)}${d.situ === 'incompleto' ? ' !' : ''}${d.almoco ? '*' : ''}\n${d.batidas.join(' ')}`;
+    }), pHoras(total), pHoras(meta), Math.abs(saldo) < 1 ? 'OK' : (saldo > 0 ? '+' : '') + pHoras(saldo)];
+  });
+  doc.autoTable({
+    startY: 40,
+    head: [['Funcionário', ...dias.map(iso => `${nomesDia[escParse(iso).getDay()]} ${iso.slice(8)}/${iso.slice(5, 7)}`), 'Total', 'Meta', 'Saldo']],
+    body, theme: 'grid', styles: { fontSize: 7, cellPadding: 1.5, valign: 'middle' },
+    headStyles: { fillColor: [11, 59, 46], textColor: 255, fontSize: 7.5 },
+    columnStyles: { 0: { cellWidth: 48, fontStyle: 'bold' }, 8: { halign: 'right', fontStyle: 'bold' }, 9: { halign: 'right' }, 10: { halign: 'right', fontStyle: 'bold' } },
+    didParseCell: (h) => {
+      if (h.section !== 'body') return;
+      const t = String(h.cell.raw || '');
+      if (t === 'FALTA') h.cell.styles.textColor = [185, 28, 28];
+      else if (t.includes(' !')) h.cell.styles.textColor = [180, 83, 9];
+      if (h.column.index === 10) h.cell.styles.textColor = t === 'OK' ? [4, 120, 87] : t.startsWith('−') ? [185, 28, 28] : [29, 78, 216];
+    },
+  });
+  const y = (doc.lastAutoTable?.finalY || 60) + 6;
+  doc.setFontSize(7); doc.setTextColor(100);
+  doc.text(`* só 2 batidas: descontado ${pHoras(pontoCfg().config.almocoMin)} de almoço   ! falta bater entrada ou saída   FALTA = escalado e não bateu   Meta = carga semanal`, 10, y);
+  doc.setTextColor(0);
+  reciboFooter(doc);
+  doc.save(`cartao-ponto-${dias[0]}${pontoGrupo !== 'todos' ? '-' + slug(grupoNome(pontoGrupo)) : ''}.pdf`);
+}
+window.pontoImportar = pontoImportar; window.pontoMapaForm = pontoMapaForm; window.pontoConfigForm = pontoConfigForm;
+window.pontoCargaForm = pontoCargaForm; window.pontoDiaForm = pontoDiaForm; window.pontoPDF = pontoPDF; window.renderPonto = renderPonto;
+
 window.escPDF = escPDF;
 window.renderEscala = renderEscala;
 window.escAddDias = escAddDias;
