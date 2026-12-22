@@ -4128,13 +4128,14 @@ window.escConfig = escConfig;
    ========================================================== */
 let pontoSemana = escSegunda(todayISO());
 const PONTO_JUST = ['ATESTADO MÉDICO', 'DECLARAÇÃO', 'FOLGA COMPENSADA', 'FALTA ABONADA', 'OUTRO'];
-const pontoHorasDia = (empId) => Math.round((pontoCarga(empId) / 5) * 60);   // 44h ÷ 5 = 8h48
+const pontoHorasDia = (empId) => Math.round((pontoCarga(empId) / 5) * 60);   // 42h ÷ 5 = 8h24
 let pontoGrupo = 'todos';
 
 function pontoCfg() {
   if (!state.ponto || typeof state.ponto !== 'object') state.ponto = {};
   const p = state.ponto;
-  p.config = Object.assign({ cargaSemanal: 44, dedupMin: 10, almocoMin: 120, almocoAcimaDe: 8, descontarAlmoco: true }, p.config || {});
+  p.config = Object.assign({ cargaSemanal: 42, dedupMin: 10, almocoMin: 120, almocoAcimaDe: 8, descontarAlmoco: true }, p.config || {});
+  if (!p.config.v42) { if (Number(p.config.cargaSemanal) === 44) p.config.cargaSemanal = 42; p.config.v42 = true; }
   p.nomes = p.nomes || {}; p.mapa = p.mapa || {}; p.batidas = p.batidas || {}; p.edit = p.edit || {}; p.cargaEmp = p.cargaEmp || {};
   return p;
 }
@@ -4235,6 +4236,12 @@ function pontoBatidas(empId, iso) {
   const todas = [...new Set(ens.flatMap(en => p.batidas[en]?.[iso] || []))].sort();
   return { lista: todas, editado: false };
 }
+/* Primeiro dia com batida importada (antes disso o relógio não gravava: não é falta) */
+function pontoInicio() {
+  let ini = '';
+  Object.values(pontoCfg().batidas).forEach(dias => Object.keys(dias).forEach(iso => { if (!ini || iso < ini) ini = iso; }));
+  return ini;
+}
 /* Calcula o dia: remove batida repetida, junta em pares, desconta almoço se só bateu 2 vezes */
 function pontoDia(emp, iso) {
   const p = pontoCfg(), cfg = p.config;
@@ -4251,12 +4258,18 @@ function pontoDia(emp, iso) {
   const impar = limpas.length % 2 === 1;
   let situ = 'ok';
   if (esc === 'FE') situ = 'ferias';
-  else if (!limpas.length) situ = (abono || ed.just) ? 'abonado' : (esc === 'T' ? 'falta' : 'folga');
+  else if (!limpas.length) {
+    const ini = pontoInicio();
+    if (abono || ed.just) situ = 'abonado';
+    else if (esc !== 'T') situ = 'folga';
+    else if (!ini || iso < ini || iso >= todayISO()) situ = 'semdados';   // antes do relógio, hoje ou futuro: ainda não é falta
+    else situ = 'falta';
+  }
   else if (impar) situ = 'incompleto';
   else if (esc === 'F' || esc === 'X') situ = 'extra';
   return { batidas: limpas, repetidas: lista.length - limpas.length, min: Math.max(0, min) + abono, trabalhado: Math.max(0, min), almoco, abono, esc, situ, impar, editado, obs: ed.obs || '', just: ed.just || '' };
 }
-const pontoCarga = (empId) => Number(pontoCfg().cargaEmp[empId]) || Number(pontoCfg().config.cargaSemanal) || 44;
+const pontoCarga = (empId) => Number(pontoCfg().cargaEmp[empId]) || Number(pontoCfg().config.cargaSemanal) || 42;
 function pontoEmps(ini) {
   const p = pontoCfg();
   const ligados = new Set(Object.values(p.mapa));
@@ -4286,6 +4299,7 @@ function renderPonto() {
     folga:      'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500',
     ferias:     'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-200',
     abonado:    'bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-200',
+    semdados:   'bg-slate-50 text-slate-400 border border-dashed border-slate-300 dark:bg-slate-800/50 dark:border-slate-700',
   };
   const celula = (e, iso) => {
     const d = pontoDia(e, iso);
@@ -4294,6 +4308,7 @@ function renderPonto() {
     if (d.situ === 'ferias') topo = 'Férias';
     else if (d.situ === 'falta') topo = futuro ? 'Escalado' : 'FALTA';
     else if (d.situ === 'folga') topo = d.esc === 'X' ? 'Fechado' : 'Folga';
+    else if (d.situ === 'semdados') topo = iso >= hoje ? 'Escalado' : 'Sem registro';
     else if (d.situ === 'abonado') topo = (d.just ? (d.just.startsWith('ATESTADO') ? '🩺 Atestado' : '✔️ ' + d.just.charAt(0) + d.just.slice(1).toLowerCase()) : 'Abonado') + (d.abono ? ' ' + pHoras(d.abono) : '');
     else topo = pHoras(d.min) + (d.situ === 'incompleto' ? ' ⚠️' : '');
     const cls = futuro && d.situ === 'falta' ? estilo.folga : estilo[d.situ];
@@ -4304,10 +4319,9 @@ function renderPonto() {
   };
   const linhas = emps.map(e => {
     const ds = dias.map(iso => pontoDia(e, iso));
-    const total = ds.reduce((s, d) => s + d.min, 0);
-    const meta = pontoCarga(e.id) * 60;
-    const saldo = total - meta;
-    const faltas = ds.filter((d, i) => d.situ === 'falta' && dias[i] <= hoje).length;
+    const rs = pontoResumo(e, dias);
+    const total = rs.total, meta = rs.meta, saldo = rs.saldo;
+    const faltas = rs.faltas;
     const incomp = ds.filter(d => d.situ === 'incompleto').length;
     const justif = ds.filter(d => d.situ === 'abonado').length;
     const ok = Math.abs(saldo) < 1;
@@ -4413,7 +4427,7 @@ function pontoConfigForm() {
       <button id="pcOk" class="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-semibold">Salvar</button>`
   });
   document.getElementById('pcOk').addEventListener('click', () => {
-    Object.assign(c, { cargaSemanal: Number(document.getElementById('pcCarga').value) || 44, dedupMin: Number(document.getElementById('pcDedup').value) || 0,
+    Object.assign(c, { cargaSemanal: Number(document.getElementById('pcCarga').value) || 42, dedupMin: Number(document.getElementById('pcDedup').value) || 0,
       descontarAlmoco: document.getElementById('pcAlm').checked, almocoMin: Number(document.getElementById('pcAlmMin').value) || 0, almocoAcimaDe: Number(document.getElementById('pcAlmAcima').value) || 0 });
     persist(); closeModal(); renderPonto();
   });
@@ -4514,11 +4528,12 @@ function pontoPDF() {
   const nomesDia = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
   const body = emps.map(e => {
     const ds = dias.map(iso => pontoDia(e, iso));
-    const total = ds.reduce((s, d) => s + d.min, 0), meta = pontoCarga(e.id) * 60, saldo = total - meta;
+    const rs = pontoResumo(e, dias), total = rs.total, meta = rs.meta, saldo = rs.saldo;
     return [e.name, ...ds.map((d, i) => {
       if (d.situ === 'ferias') return 'Férias';
       if (d.situ === 'falta') return dias[i] > todayISO() ? '' : 'FALTA';
       if (d.situ === 'folga') return d.esc === 'X' ? '-' : 'Folga';
+      if (d.situ === 'semdados') return '';
       if (d.situ === 'abonado') return `${d.just ? (d.just.startsWith('ATESTADO') ? 'ATESTADO' : d.just) : 'ABONADO'}\n${pHoras(d.abono)}`;
       return `${pHoras(d.min)}${d.situ === 'incompleto' ? ' !' : ''}${d.almoco ? '*' : ''}\n${d.batidas.join(' ')}`;
     }), pHoras(total), pHoras(meta), Math.abs(saldo) < 1 ? 'OK' : (saldo > 0 ? '+' : '') + pHoras(saldo)];
@@ -4551,7 +4566,12 @@ window.pontoCargaForm = pontoCargaForm; window.pontoDiaForm = pontoDiaForm; wind
    Uma página por funcionário: batidas do período, totais, declaração e assinaturas.
    Controle de quem assinou: state.ponto.assin = { 'S:2026-12-14' | 'M:2026-12': { empId: { em, por } } } */
 const pAsc = (s) => String(s ?? '').replace(/−/g, '-');
-function pontoPeriodo(tipo, ref) {
+function pontoPeriodo(tipo, ref, ate) {
+  if (tipo === 'livre') {
+    const dias = []; let d = ref; const fim = ate && ate >= ref ? ate : ref;
+    while (d <= fim && dias.length < 62) { dias.push(d); d = escAddDias(d, 1); }
+    return { chave: `L:${ref}:${fim}`, dias, titulo: `${fmtDate(ref)} a ${fmtDate(fim)}` };
+  }
   if (tipo === 'mes') {
     const [y, m] = ref.split('-').map(Number);
     const n = new Date(y, m, 0).getDate();
@@ -4567,11 +4587,12 @@ function pontoResumo(e, dias) {
   const hoje = todayISO();
   const ds = dias.map(iso => ({ iso, ...pontoDia(e, iso) }));
   const hd = pontoHorasDia(e.id);
-  const escalados = ds.filter(d => d.esc === 'T').length;
+  const escalados = ds.filter(d => d.esc === 'T' && d.situ !== 'semdados').length;
   const trabalhado = ds.reduce((s, d) => s + d.trabalhado, 0);
   const abonado = ds.reduce((s, d) => s + d.abono, 0);
   const total = trabalhado + abonado;
-  const meta = dias.length === 7 ? pontoCarga(e.id) * 60 : escalados * hd;
+  const semanaCheia = dias.length === 7 && escParse(dias[0]).getDay() === 1 && !ds.some(d => d.situ === 'semdados');
+  const meta = semanaCheia ? pontoCarga(e.id) * 60 : escalados * hd;
   return { ds, trabalhado, abonado, total, meta, saldo: total - meta, escalados,
     faltas: ds.filter(d => d.situ === 'falta' && d.iso <= hoje).length,
     justif: ds.filter(d => d.situ === 'abonado').length,
@@ -4596,12 +4617,15 @@ function pontoEspelhoForm() {
   const todos = pontoEmps(pontoSemana);
   const lista = pontoGrupo === 'todos' ? todos : todos.filter(e => grupoDe(e) === pontoGrupo);
   openModal({
-    title: '✍️ Espelho de ponto para assinatura',
+    title: '✍️ Folha de ponto para assinatura',
     body: `
       <div class="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-2">Período</div>
       <div class="flex flex-wrap gap-2 mb-4">
         <label class="flex-1 min-w-[180px] flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"><input type="radio" name="espTipo" value="semana" checked> 🗓️ Semana ${fmtDate(pontoSemana)} a ${fmtDate(escAddDias(pontoSemana, 6))}</label>
         <label class="flex-1 min-w-[180px] flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"><input type="radio" name="espTipo" value="mes"> 📅 Mês <input type="month" id="espMes" value="${mesRef}" class="ml-1 rounded border border-slate-300 dark:border-slate-600 bg-transparent px-1 text-sm"></label>
+        <label class="w-full flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"><input type="radio" name="espTipo" value="livre"> 📆 De
+          <input type="date" id="espDe" value="${pontoSemana}" class="rounded border border-slate-300 dark:border-slate-600 bg-transparent px-1 text-sm"> até
+          <input type="date" id="espAte" value="${escAddDias(pontoSemana, 6)}" class="rounded border border-slate-300 dark:border-slate-600 bg-transparent px-1 text-sm"></label>
       </div>
       <div class="flex items-center justify-between mb-2">
         <div class="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">Funcionários${pontoGrupo !== 'todos' ? ' · ' + escape(grupoNome(pontoGrupo)) : ''}</div>
@@ -4617,6 +4641,7 @@ function pontoEspelhoForm() {
   });
   const periodo = () => {
     const tipo = document.querySelector('input[name="espTipo"]:checked').value;
+    if (tipo === 'livre') return pontoPeriodo('livre', document.getElementById('espDe').value || pontoSemana, document.getElementById('espAte').value);
     return pontoPeriodo(tipo, tipo === 'mes' ? (document.getElementById('espMes').value || mesRef) : pontoSemana);
   };
   const desenhar = () => {
@@ -4637,6 +4662,7 @@ function pontoEspelhoForm() {
   };
   document.querySelectorAll('input[name="espTipo"]').forEach(r => r.addEventListener('change', desenhar));
   document.getElementById('espMes').addEventListener('change', () => { document.querySelector('input[name="espTipo"][value="mes"]').checked = true; desenhar(); });
+  ['espDe', 'espAte'].forEach(id => document.getElementById(id).addEventListener('change', () => { document.querySelector('input[name="espTipo"][value="livre"]').checked = true; desenhar(); }));
   desenhar();
   document.getElementById('espOk').addEventListener('click', () => {
     const ids = new Set(Array.from(document.querySelectorAll('.espChk:checked')).map(c => c.value));
@@ -4648,63 +4674,110 @@ function pontoEspelhoForm() {
 function pontoEspelhoPDF(P, emps) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF();
-  const nomesDia = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
-  const escTxt = { T: 'Trabalha', F: 'Folga', X: 'Fechado', FE: 'Férias', I: '-' };
+  const nomesDia = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
+  const escTxt = { T: 'TRABALHA', F: 'FOLGA', X: 'FECHADO', FE: 'FÉRIAS', I: '-' };
   const hoje = todayISO();
+  const hm = (min) => { if (!min) return ''; const a = Math.abs(Math.round(min)); return `${min < 0 ? '-' : ''}${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}`; };
+  const hm0 = (min) => hm(min) || '00:00';
+  const C = state.company || {};
+  const L = 10, R = 200, W = R - L;
+  const cel = (x, y, w, h) => { doc.setDrawColor(0); doc.setLineWidth(0.25); doc.rect(x, y, w, h); };
+  const rot = (txt, val, x, y) => { doc.setFont('helvetica', 'bold'); doc.text(txt, x, y); const w = doc.getTextWidth(txt); doc.setFont('helvetica', 'normal'); doc.text(String(val ?? ''), x + w + 1.5, y); };
+  const de = P.dias[0], ate = P.dias[P.dias.length - 1];
+  const p = pontoCfg();
   emps.forEach((e, idx) => {
     if (idx) doc.addPage();
-    reciboHeader(doc, 'ESPELHO DE PONTO');
     const r = pontoResumo(e, P.dias);
-    doc.setFontSize(9.5); doc.setTextColor(0);
-    const linhaInfo = (rot, val, x, y) => { doc.setFont('helvetica', 'bold'); doc.text(rot, x, y); doc.setFont('helvetica', 'normal'); doc.text(String(val || '-'), x + doc.getTextWidth(rot) + 3, y); };
-    linhaInfo('Funcionário:', e.name, 15, 51);
-    linhaInfo('Período:', P.titulo, 135, 51);
-    linhaInfo('Cargo:', e.cargo, 15, 57);
-    linhaInfo('CPF:', e.cpf, 75, 57);
-    linhaInfo('Carga semanal:', `${pontoCarga(e.id)}h`, 135, 57);
+    const hd = pontoHorasDia(e.id);
+    const enNo = Object.keys(p.mapa).find(en => p.mapa[en] === e.id);
+    doc.setTextColor(0); doc.setFontSize(8);
+    // ── Quadro de identificação
+    let y = 10; const lh = 6;
+    cel(L, y, W, lh); rot('EMPRESA:', C.name || '', L + 1.5, y + 4.2); rot('CNPJ:', C.cnpj || '', 150, y + 4.2); y += lh;
+    cel(L, y, W, lh); rot('ENDEREÇO:', C.address || '', L + 1.5, y + 4.2); y += lh;
+    cel(L, y, W, lh); rot('FUNCIONÁRIO:', `${enNo ? enNo + ' - ' : ''}${e.name}`, L + 1.5, y + 4.2); rot('CPF:', e.cpf || '', 118, y + 4.2); rot('ADMISSÃO:', e.admissao ? fmtDate(e.admissao) : '', 158, y + 4.2); y += lh;
+    cel(L, y, W, lh); rot('CARGO:', e.cargo || '', L + 1.5, y + 4.2); rot('SETOR:', grupoDe(e) || '', 118, y + 4.2); rot('JORNADA:', `${pontoCarga(e.id)}h/sem`, 158, y + 4.2); y += lh;
+    cel(L, y, W, lh); rot('PERÍODO:', `DE ${fmtDate(de)}  ATÉ  ${fmtDate(ate)}`, L + 1.5, y + 4.2); rot('DATA DE EMISSÃO:', fmtDate(hoje), 118, y + 4.2); y += lh;
+    const obsDias = r.ds.filter(d => d.obs || d.just).map(d => `${d.iso.slice(8)}/${d.iso.slice(5, 7)} ${d.just ? (d.just.charAt(0) + d.just.slice(1).toLowerCase()) : ''}${d.obs && (!d.just || !d.obs.toLowerCase().includes(d.just.toLowerCase().split(' ')[0])) ? (d.just ? ' - ' : '') + d.obs : ''}`);
+    const obsTxt = doc.splitTextToSize(obsDias.join('; '), W - 28);
+    const hObs = Math.max(lh, 3 + obsTxt.length * 3.6);
+    cel(L, y, W, hObs); doc.setFont('helvetica', 'bold'); doc.text('OBSERVAÇÕES:', L + 1.5, y + 4.2); doc.setFont('helvetica', 'normal'); doc.text(obsTxt, L + 26, y + 4.2); y += hObs;
+    // ── Título
+    cel(L, y, W, 7); doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
+    doc.text(`FOLHA DE PONTO DE  ${fmtDate(de)}  ATÉ  ${fmtDate(ate)}`, 105, y + 5, { align: 'center' }); y += 7;
+    // ── Dias
     const body = r.ds.map(d => {
       const futuro = d.iso > hoje;
-      let horas = '', sit = '';
-      if (d.situ === 'ferias') sit = 'Férias';
-      else if (d.situ === 'falta') sit = futuro ? '' : 'FALTA';
-      else if (d.situ === 'folga') sit = d.esc === 'X' ? 'Fechado' : 'Folga';
-      else if (d.situ === 'abonado') { horas = pHoras(d.abono); sit = d.just ? (d.just.charAt(0) + d.just.slice(1).toLowerCase()) : 'Abonado'; }
-      else {
-        horas = pHoras(d.min);
-        sit = d.situ === 'incompleto' ? 'Falta batida' : d.situ === 'extra' ? 'Trabalhou na folga' : 'OK';
-        if (d.almoco) sit += ` (almoço ${pHoras(d.almoco)} descontado)`;
-      }
-      if (d.obs && !sit.toLowerCase().includes(d.obs.toLowerCase())) sit += (sit ? ' - ' : '') + d.obs;
-      return [`${d.iso.slice(8)}/${d.iso.slice(5, 7)}`, nomesDia[escParse(d.iso).getDay()], escTxt[d.esc] || '', d.batidas.join('  '), horas, pAsc(sit)];
+      const esperado = d.esc === 'T' ? hd : 0;
+      // DESC. = jornada do dia quando faltou sem justificativa · EXTRAS = trabalhou em dia de folga/fechado
+      const desc = d.situ === 'falta' && !futuro ? esperado : 0;
+      const extras = d.situ === 'extra' ? d.trabalhado : 0;
+      let marc = d.batidas.join('   ');
+      if (!marc) marc = d.situ === 'ferias' ? 'FÉRIAS' : d.situ === 'abonado' ? (d.just ? d.just : 'ABONADO') : d.situ === 'falta' && !futuro ? 'FALTA' : '';
+      else if (d.situ === 'incompleto') marc += '   (falta batida)';
+      return [`${nomesDia[escParse(d.iso).getDay()]} ${d.iso.slice(8)}/${d.iso.slice(5, 7)}`, marc, hm(d.trabalhado), hm(desc), hm(d.abono), hm(extras), escTxt[d.esc] || ''];
     });
+    const fonte = P.dias.length > 16 ? 7 : 8;
     doc.autoTable({
-      startY: 62, head: [['Data', 'Dia', 'Escala', 'Batidas (entrada / saída)', 'Horas', 'Situação / Observação']], body,
-      theme: 'grid', styles: { fontSize: P.dias.length > 7 ? 7.5 : 8.5, cellPadding: P.dias.length > 7 ? 1.2 : 2 },
-      headStyles: { fillColor: [15, 61, 46], textColor: 255 },
-      columnStyles: { 0: { cellWidth: 14 }, 1: { cellWidth: 11 }, 2: { cellWidth: 18 }, 3: { cellWidth: 52, font: 'courier' }, 4: { cellWidth: 16, halign: 'right', fontStyle: 'bold' } },
-      didParseCell: (h) => { if (h.section === 'body' && h.column.index === 5) { const t = String(h.cell.raw || ''); if (t.startsWith('FALTA')) h.cell.styles.textColor = [185, 28, 28]; else if (t.startsWith('Falta batida')) h.cell.styles.textColor = [180, 83, 9]; } },
+      startY: y, margin: { left: L, right: 210 - R }, tableWidth: W,
+      head: [['DATA', 'MARCAÇÕES', 'TRAB.', 'DESC.', 'ABONO', 'EXTRAS', 'ESCALA']], body,
+      theme: 'grid', styles: { fontSize: fonte, cellPadding: P.dias.length > 16 ? 0.9 : 1.3, lineColor: [0, 0, 0], lineWidth: 0.2, textColor: 20 },
+      headStyles: { fillColor: [255, 255, 255], textColor: 0, fontStyle: 'bold', halign: 'center', lineColor: [0, 0, 0], lineWidth: 0.25 },
+      columnStyles: { 0: { cellWidth: 20 }, 1: { cellWidth: 82 }, 2: { cellWidth: 17, halign: 'center' }, 3: { cellWidth: 17, halign: 'center' }, 4: { cellWidth: 17, halign: 'center' },
+        5: { cellWidth: 17, halign: 'center' }, 6: { cellWidth: 20, halign: 'center', fontSize: fonte - 1 } },
+      didParseCell: (h) => {
+        if (h.section !== 'body') return;
+        const t = String(h.cell.raw || '');
+        if (h.column.index === 1 && (t === 'FALTA' || t.includes('falta batida'))) h.cell.styles.textColor = [185, 28, 28];
+        if (h.column.index === 1 && h.row.raw && h.row.raw[4]) h.cell.styles.textColor = [15, 118, 110];
+        if (h.column.index === 3 && t) h.cell.styles.textColor = [185, 28, 28];
+      },
     });
-    let y = (doc.lastAutoTable?.finalY || 150) + 6;
-    if (y > 225) { doc.addPage(); y = 20; }
-    const tot = [['Horas trabalhadas', pHoras(r.trabalhado)], ['Horas abonadas (atestado etc.)', pHoras(r.abonado)], ['Total', pHoras(r.total)], ['Meta do período', pHoras(r.meta)],
-      ['Saldo', (r.saldo >= 0 ? '+' : '') + pHoras(r.saldo)], ['Faltas', String(r.faltas)], ['Faltas justificadas', String(r.justif)]];
-    doc.autoTable({ startY: y, body: tot.map(t => t.map(pAsc)), theme: 'plain', styles: { fontSize: 9, cellPadding: 1 }, margin: { left: 120 },
-      columnStyles: { 0: { cellWidth: 48 }, 1: { halign: 'right', fontStyle: 'bold', cellWidth: 25 } },
-      didParseCell: (h) => { if (h.row.index === 4 && h.column.index === 1) h.cell.styles.textColor = r.saldo < 0 ? [185, 28, 28] : [4, 120, 87]; } });
-    y = (doc.lastAutoTable?.finalY || y + 40) + 8;
-    doc.setFontSize(9); doc.setFont('helvetica', 'normal'); doc.setTextColor(0);
-    const decl = `Declaro que conferi as marcações de ponto acima, referentes ao período ${P.dias.length === 7 ? 'de ' + fmtDate(P.dias[0]) + ' a ' + fmtDate(P.dias[6]) : 'de ' + P.titulo.toLowerCase()}, e que elas correspondem às horas que trabalhei, totalizando ${pAsc(pHoras(r.total))}.`;
-    const linhas = doc.splitTextToSize(decl, 180);
-    doc.text(linhas, 15, y);
-    y += linhas.length * 4.5 + 6;
-    doc.text(`Araripina - PE, ____/____/________`, 15, y);
-    y += 20;
-    reciboAssinaturas(doc, y, e.name);
-    reciboFooter(doc);
+    y = (doc.lastAutoTable?.finalY || 150) + 4;
+    if (y > 222) { doc.addPage(); y = 12; }
+    // ── Totais (esquerda) e escala/assinatura (direita)
+    const desc = body.reduce((s, b) => s + pMin(b[3] || '0:0'), 0);
+    const extras = body.reduce((s, b) => s + pMin(b[5] || '0:0'), 0);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.text('TOTAIS DO PERÍODO:', L + 30, y + 3); y += 5;
+    const tot = [['HORAS TRABALHADAS:', hm0(r.trabalhado)], ['TOTAL DESCONTADO:', hm0(desc)], ['HORAS ABONADAS:', hm0(r.abonado)], ['EXTRAS (dia de folga):', hm0(extras)],
+      ['FALTAS (dias):', String(r.faltas)], ['META DO PERÍODO:', hm0(r.meta)], ['SALDO BH PERÍODO:', (r.saldo > 0 ? '+' : '') + hm0(r.saldo)]];
+    const yTot = y;
+    tot.forEach(([a, b], i) => {
+      cel(L, y, 42, 6); cel(L + 42, y, 28, 6);
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); doc.setTextColor(0); doc.text(a, L + 1.5, y + 4.2);
+      doc.setFont('helvetica', i === tot.length - 1 ? 'bold' : 'normal'); doc.setFontSize(8.5);
+      if (i === tot.length - 1) doc.setTextColor(r.saldo < 0 ? 185 : 4, r.saldo < 0 ? 28 : 120, r.saldo < 0 ? 28 : 87);
+      doc.text(b, L + 42 + 26, y + 4.2, { align: 'right' }); doc.setTextColor(0);
+      y += 6;
+    });
+    doc.setFontSize(8); doc.setFont('helvetica', 'bold');
+    doc.text(`EM DIAS:`, L, y + 5); doc.setFont('helvetica', 'normal');
+    doc.text(`FALTAS: ${r.faltas}    JUSTIFICADAS: ${r.justif}    DIAS ESCALADOS: ${r.escalados}`, L + 15, y + 5);
+    // caixa da escala
+    const xR = 118;
+    cel(xR, yTot, R - xR, 26);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.text(`JORNADA SEMANAL: ${pontoCarga(e.id)}h`, xR + 2, yTot + 5);
+    doc.setFont('helvetica', 'normal');
+    doc.text(`Jornada do dia: ${hm0(hd)}  ·  Escala 5x2`, xR + 2, yTot + 10);
+    doc.text(doc.splitTextToSize('Declaro que conferi as marcações acima e que elas correspondem às horas que trabalhei no período.', R - xR - 4), xR + 2, yTot + 15);
+    // local/data e assinatura
+    let ya = yTot + 36;
+    doc.line(xR, ya, 168, ya); doc.text('/', 176, ya - 1); doc.text('/', 186, ya - 1); doc.line(170, ya, R, ya);
+    doc.setFont('helvetica', 'bold'); doc.text('LOCAL E DATA', xR, ya + 4); doc.setFont('helvetica', 'normal'); doc.text('Araripina - PE', xR + 1, ya - 1.5);
+    ya += 16;
+    doc.line(xR, ya, R, ya);
+    doc.setFont('helvetica', 'bold'); doc.text(`ASSINATURA: ${e.name}`, xR, ya + 4);
+    ya += 14;
+    doc.line(xR, ya, R, ya);
+    doc.text(`EMPRESA: ${C.signer || C.name || ''}`, xR, ya + 4);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(120);
+    doc.text(`Gerado em ${new Date().toLocaleString('pt-BR')} · Cartão de Ponto · Folha`, L, 290);
+    doc.setTextColor(0);
   });
-  const base = P.chave.startsWith('M:') ? P.chave.slice(2) : P.dias[0];
-  doc.save(`espelho-ponto-${base}${emps.length === 1 ? '-' + slug(emps[0].name) : ''}.pdf`);
+  const base = P.chave.startsWith('M:') ? P.chave.slice(2) : P.chave.startsWith('L:') ? `${de}-a-${ate}` : de;
+  doc.save(`folha-de-ponto-${base}${emps.length === 1 ? '-' + slug(emps[0].name) : ''}.pdf`);
 }
+
 window.pontoEspelhoForm = pontoEspelhoForm; window.pontoAssinSemana = pontoAssinSemana;
 
 
