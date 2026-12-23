@@ -3614,6 +3614,8 @@ function escalaCfg() {
   e.config = Object.assign({ diasAbertos: [1,2,3,4,5,6], minimo: 0, horarioSemana: '', horarioSabado: '', horarioDomingo: '', rodizio: true, baseRodizio: escSegunda(todayISO()) }, e.config || {});
   e.padrao = e.padrao || {};
   e.ajustes = e.ajustes || {};
+  e.feriados = e.feriados || {};
+  e.feriadosOff = e.feriadosOff || {};
   return e;
 }
 const escFolgasExtras = (cfg) => Math.max(0, 2 - (7 - cfg.diasAbertos.length));
@@ -3637,15 +3639,46 @@ function escFolgasSemana(empId, iso) {
   return extras;
 }
 /* Status do dia: T trabalha · F folga · X fechado · FE férias · I inativo/fora */
-function escStatusBase(emp, iso) {
+/* ===== FERIADOS =====
+   Nacionais calculados sozinhos (inclui Sexta-feira Santa pela Páscoa) + Data Magna de PE.
+   state.escala.feriados = { 'YYYY-MM-DD': { nome, abre } }  (feriado criado à mão ou ajuste de um nacional)
+   state.escala.feriadosOff = { 'YYYY-MM-DD': true }          (nacional desligado) */
+function escPascoa(y) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const mes = Math.floor((h + l - 7 * m + 114) / 31), dia = ((h + l - 7 * m + 114) % 31) + 1;
+  return `${y}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+}
+const _ferNacCache = {};
+function feriadosNacionais(y) {
+  if (_ferNacCache[y]) return _ferNacCache[y];
+  const f = {
+    [`${y}-01-01`]: 'Confraternização Universal', [escAddDias(escPascoa(y), -2)]: 'Sexta-feira Santa', [`${y}-03-06`]: 'Data Magna de Pernambuco',
+    [`${y}-04-21`]: 'Tiradentes', [`${y}-05-01`]: 'Dia do Trabalho', [`${y}-09-07`]: 'Independência do Brasil', [`${y}-10-12`]: 'Nossa Senhora Aparecida',
+    [`${y}-11-02`]: 'Finados', [`${y}-11-15`]: 'Proclamação da República', [`${y}-11-20`]: 'Consciência Negra', [`${y}-12-25`]: 'Natal',
+  };
+  return _ferNacCache[y] = f;
+}
+function escFeriado(iso) {
+  const E = escalaCfg();
+  if (E.feriadosOff[iso]) return null;
+  const nac = feriadosNacionais(Number(iso.slice(0, 4)))[iso];
+  const cus = E.feriados[iso];
+  if (cus) return { nome: cus.nome || nac || 'Feriado', abre: !!cus.abre, nacional: !!nac };
+  return nac ? { nome: nac, abre: false, nacional: true } : null;
+}
+function escStatusBase(emp, iso, ignorarFeriado) {
   const cfg = escalaCfg().config;
   if (emp.admissao && iso < emp.admissao) return 'I';
   if (emp.inativo && emp.inativoDesde && iso >= emp.inativoDesde) return 'I';
   if (escEmFerias(emp.id, iso)) return 'FE';
   const dow = escParse(iso).getDay();
   if (!cfg.diasAbertos.includes(dow)) return 'X';
-  return escFolgasSemana(emp.id, iso).includes(dow) ? 'F' : 'T';
+  const normal = escFolgasSemana(emp.id, iso).includes(dow) ? 'F' : 'T';
+  if (!ignorarFeriado) { const fer = escFeriado(iso); if (fer && !fer.abre) return 'H'; }
+  return normal;
 }
+/* T trabalha · F folga · B folga do banco de horas · H feriado (fechado) · X fechado · FE férias · I fora */
 function escStatus(emp, iso) {
   const base = escStatusBase(emp, iso);
   if (base === 'FE' || base === 'I') return base;
@@ -3657,11 +3690,14 @@ function escClicar(empId, iso) {
   const base = escStatusBase(emp, iso);
   if (base === 'FE' || base === 'I') return;
   const atual = escStatus(emp, iso);
-  const novo = atual === 'T' ? 'F' : 'T';
+  // dia de trabalho: Trabalha → Folga → Folga BH → Trabalha · folga/fechado/feriado: → Trabalha → volta
+  let novo;
+  if (base === 'T') novo = atual === 'T' ? 'F' : atual === 'F' ? 'B' : 'T';
+  else if (base === 'F') novo = atual === 'F' ? 'T' : atual === 'T' ? 'B' : 'F';
+  else novo = atual === 'T' ? base : 'T';
   const E = escalaCfg();
   const doDia = { ...(E.ajustes[iso] || {}) };
-  const baseTF = base === 'X' ? 'F' : base;
-  if (novo === baseTF) delete doDia[empId]; else doDia[empId] = novo;
+  if (novo === base) delete doDia[empId]; else doDia[empId] = novo;
   if (Object.keys(doDia).length) E.ajustes[iso] = doDia; else delete E.ajustes[iso];
   persist(); renderEscala();
 }
@@ -3693,10 +3729,13 @@ function renderEscala() {
       X:  'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500',
       FE: 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-200',
       I:  'bg-slate-50 text-slate-300 dark:bg-slate-900 dark:text-slate-600',
+      H:  'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-200',
+      B:  'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200',
     }[st];
-    const txt = { T: 'Trabalha', F: 'FOLGA', X: 'Fechado', FE: 'Férias', I: '—' }[st];
+    const fer = escFeriado(iso);
+    const txt = { T: fer ? 'Trabalha 🎉' : 'Trabalha', F: 'FOLGA', X: 'Fechado', FE: 'Férias', I: '—', H: 'Feriado', B: 'Folga BH' }[st];
     const clicavel = st !== 'FE' && st !== 'I';
-    return `<td class="p-1"><button ${clicavel ? `onclick="escClicar('${e.id}','${iso}')"` : 'disabled'} title="${clicavel ? 'Clique para trocar trabalho/folga neste dia' : ''}"
+    return `<td class="p-1"><button ${clicavel ? `onclick="escClicar('${e.id}','${iso}')"` : 'disabled'} title="${clicavel ? (fer ? '🎉 ' + escape(fer.nome) + ' — ' : '') + 'Clique para trocar: Trabalha → Folga → Folga BH (banco de horas)' : ''}"
       class="w-full rounded-md px-1 py-2 text-[11px] font-bold ${estilo} ${ajustado ? 'ring-2 ring-violet-500' : ''} ${clicavel ? 'hover:opacity-80' : 'cursor-default'}">${txt}${ajustado ? ' •' : ''}</button></td>`;
   };
 
@@ -3709,6 +3748,7 @@ function renderEscala() {
         <button onclick="escalaSemana=escSegunda(todayISO());renderEscala()" class="px-3 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold">Hoje</button>
       </div>
       <div class="flex flex-wrap gap-2">
+        <button onclick="feriadosForm()" class="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="party-popper" class="w-4 h-4"></i> Feriados</button>
         <button onclick="escGruposForm()" class="px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="users" class="w-4 h-4"></i> Grupos</button>
         <button onclick="escGerarAuto()" class="px-3 py-2 rounded-lg bg-brand-700 hover:bg-brand-800 text-white text-sm font-semibold flex items-center gap-1"><i data-lucide="wand-2" class="w-4 h-4"></i> Gerar folgas automático</button>
         <button onclick="escLimparAjustes()" class="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-violet-400 text-violet-700 dark:text-violet-300 hover:bg-violet-50 text-sm font-semibold flex items-center gap-1"><i data-lucide="eraser" class="w-4 h-4"></i> Limpar trocas</button>
@@ -3738,14 +3778,15 @@ function renderEscala() {
           <thead><tr class="bg-brand-800 text-white text-xs">
             <th class="text-left px-3 py-2">Funcionário</th>
             ${dias.map(iso => { const dow = escParse(iso).getDay(); const h = escHorario(dow);
-              return `<th class="px-1 py-2 text-center ${iso === hoje ? 'bg-accent-500' : ''}">${DIAS_CURTO[dow]}<div class="font-normal opacity-80">${fmtDate(iso).slice(0,5)}</div>${h && cfg.diasAbertos.includes(dow) ? `<div class="font-normal opacity-70 text-[10px]">${escape(h)}</div>` : ''}</th>`; }).join('')}
+              const fer = escFeriado(iso);
+              return `<th class="px-1 py-2 text-center ${iso === hoje ? 'bg-accent-500' : fer ? 'bg-rose-700' : ''}">${DIAS_CURTO[dow]}<div class="font-normal opacity-80">${fmtDate(iso).slice(0,5)}</div>${fer ? `<div class="font-normal text-[10px] leading-tight">🎉 ${escape(fer.nome)}${fer.abre ? ' (abre)' : ''}</div>` : h && cfg.diasAbertos.includes(dow) ? `<div class="font-normal opacity-70 text-[10px]">${escape(h)}</div>` : ''}</th>`; }).join('')}
             <th class="px-2 py-2 text-center">Dias</th>
           </tr></thead>
           <tbody>
             ${emps.length === 0 ? `<tr><td colspan="9" class="text-center py-10 text-slate-500">Nenhum funcionário na escala${escGrupo !== 'todos' ? ' neste grupo' : ''}.</td></tr>` : (() => {
               const linhaEmp = (e) => {
               const trab = dias.filter(iso => escStatus(e, iso) === 'T').length;
-              const temFerias = dias.some(iso => ['FE','I'].includes(escStatus(e, iso)));
+              const temFerias = dias.some(iso => ['FE','I','H','B'].includes(escStatus(e, iso)) || escFeriado(iso));
               const ok = trab === 5 || temFerias;
               return `<tr class="border-b border-slate-100 dark:border-slate-800">
                 <td class="px-3 py-1.5"><button onclick="escFolgasForm('${e.id}')" class="text-left hover:underline" title="Escolher folgas padrão">
@@ -3775,7 +3816,9 @@ function renderEscala() {
       </div>
       <div class="px-4 py-3 text-[11px] text-slate-500 flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-100 dark:border-slate-800">
         <span><b class="text-emerald-600">Trabalha</b> · <b class="text-amber-600">FOLGA</b> · <b class="text-sky-600">Férias</b> (puxa da tela Férias) · Fechado = empresa não abre</span>
-        <span>Clique numa célula para trocar trabalho/folga só naquele dia.</span>
+        <span><b class="text-rose-600">Feriado</b> = empresa fechada no feriado (clique para chamar alguém: vira "Trabalha 🎉" e as horas vão para o banco)</span>
+        <span><b class="text-indigo-600">Folga BH</b> = folga para compensar o banco de horas (desconta do saldo)</span>
+        <span>Clique numa célula para trocar: Trabalha → Folga → Folga BH.</span>
         <span><b class="text-violet-600">Borda roxa com •</b> = troca feita à mão naquele dia (não segue o automático). Para voltar ao automático, use <b>Limpar trocas</b>.</span>
         <span>Coluna "Dias" deve dar 5.</span>
       </div>
@@ -4017,8 +4060,8 @@ function escPDF(tipo, grupos, separarGrupos = true) {
   const emps = (!grupos ? todosPdf : todosPdf.filter(e => grupos.includes(grupoDe(e))))
     .sort((a, b) => (grupoDe(a) ? 0 : 1) - (grupoDe(b) ? 0 : 1) || grupoDe(a).localeCompare(grupoDe(b)) || cmpNome(a, b));
   if (grupos) titulo += ' · ' + grupos.map(grupoNome).join(' + ');
-  const sig = { T: tipo === 'mes' ? 'T' : 'Trabalha', F: 'FOLGA', X: '-', FE: 'FÉRIAS', I: '' };
-  const sigMes = { T: 'T', F: 'F', X: '-', FE: 'FE', I: '' };
+  const sig = { T: tipo === 'mes' ? 'T' : 'Trabalha', F: 'FOLGA', X: '-', FE: 'FÉRIAS', I: '', H: 'FERIADO', B: 'FOLGA BH' };
+  const sigMes = { T: 'T', F: 'F', X: '-', FE: 'FE', I: '', H: 'FER', B: 'BH' };
   const mapa = tipo === 'mes' ? sigMes : sig;
   reciboHeader(doc, titulo);
   const head = [['Funcionário', ...dias.map(iso => tipo === 'mes' ? `${DIAS_CURTO[escParse(iso).getDay()][0]}\n${iso.slice(8)}` : `${DIAS_CURTO[escParse(iso).getDay()]} ${fmtDate(iso).slice(0,5)}`)]];
@@ -4043,6 +4086,8 @@ function escPDF(tipo, grupos, separarGrupos = true) {
       if (v === 'FOLGA' || v === 'F') h.cell.styles.fillColor = [254, 243, 199];
       else if (v === 'FÉRIAS' || v === 'FE') h.cell.styles.fillColor = [224, 242, 254];
       else if (v === '-') h.cell.styles.fillColor = [241, 245, 249];
+      else if (v === 'FERIADO' || v === 'FER') h.cell.styles.fillColor = [255, 228, 230];
+      else if (v === 'FOLGA BH' || v === 'BH') h.cell.styles.fillColor = [224, 231, 255];
       if (String(h.row.raw?.[0] || '').startsWith('Trabalhando')) h.cell.styles.fontStyle = 'bold';
     },
     margin: { left: 8, right: 8 }
@@ -4050,10 +4095,81 @@ function escPDF(tipo, grupos, separarGrupos = true) {
   const yFim = doc.lastAutoTable.finalY + 6;
   doc.setFontSize(8);
   const hs = [cfg.horarioSemana && `Seg a sex: ${cfg.horarioSemana}`, cfg.horarioSabado && `Sábado: ${cfg.horarioSabado}`, cfg.horarioDomingo && `Domingo: ${cfg.horarioDomingo}`].filter(Boolean).join('   ·   ');
-  doc.text((tipo === 'mes' ? 'T = trabalha   F = folga   FE = férias   - = fechado' : '') + (hs ? (tipo === 'mes' ? '      ' : '') + 'Horários: ' + hs : ''), 8, yFim);
+  const ferPer = dias.map(iso => [iso, escFeriado(iso)]).filter(x => x[1]).map(([iso, f]) => `${fmtDate(iso).slice(0, 5)} ${f.nome}`).join('; ');
+  if (ferPer) doc.text('Feriados: ' + ferPer, 8, yFim + 4.5);
+  doc.text((tipo === 'mes' ? 'T = trabalha   F = folga   FE = férias   - = fechado   FER = feriado   BH = folga do banco de horas' : '') + (hs ? (tipo === 'mes' ? '      ' : '') + 'Horários: ' + hs : ''), 8, yFim);
   reciboFooter(doc);
   doc.save(`escala-${tipo}-${dias[0]}${grupos ? '-' + grupos.map(g => slug(grupoNome(g))).join('-') : '-todos'}.pdf`);
 }
+
+/* Tela de feriados do ano: liga/desliga nacionais, marca se a loja abre, cria municipais */
+let feriadosAno = null;
+function feriadosForm() {
+  const E = escalaCfg();
+  if (!feriadosAno) feriadosAno = Number(escalaSemana.slice(0, 4));
+  const y = feriadosAno;
+  const nac = feriadosNacionais(y);
+  const datas = [...new Set([...Object.keys(nac), ...Object.keys(E.feriados).filter(d => d.startsWith(y + '-'))])].sort();
+  const diaSem = (iso) => DIAS_CURTO[escParse(iso).getDay()];
+  openModal({
+    title: '🎉 Feriados',
+    body: `<div class="flex items-center justify-center gap-2 mb-3">
+        <button onclick="feriadosAno--;feriadosForm()" class="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 font-bold">◀</button>
+        <div class="font-display font-bold text-lg w-20 text-center">${y}</div>
+        <button onclick="feriadosAno++;feriadosForm()" class="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 font-bold">▶</button></div>
+      <div class="flex flex-col gap-1 max-h-[42vh] overflow-y-auto">
+      ${datas.map(iso => {
+        const off = !!E.feriadosOff[iso], f = escFeriado(iso) || { nome: nac[iso] || E.feriados[iso]?.nome, abre: false };
+        const proprio = !nac[iso];
+        return `<div class="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border ${off ? 'border-slate-200 opacity-50' : 'border-rose-200 dark:border-rose-800 bg-rose-50/50 dark:bg-rose-900/10'} text-sm">
+          <span class="font-mono text-xs w-16">${fmtDate(iso).slice(0, 5)} ${diaSem(iso)}</span>
+          <span class="flex-1 min-w-[140px] font-semibold">${escape(f.nome)} <span class="text-[10px] font-normal text-slate-500">${proprio ? 'municipal/outro' : 'nacional'}</span></span>
+          ${off ? '' : `<label class="flex items-center gap-1 text-xs cursor-pointer"><input type="checkbox" ${f.abre ? 'checked' : ''} onchange="feriadoAbre('${iso}', this.checked)"> Loja abre</label>`}
+          ${proprio ? `<button onclick="feriadoExcluir('${iso}')" class="px-2 py-1 rounded bg-red-600 text-white text-xs font-semibold">Excluir</button>`
+                    : `<button onclick="feriadoLigar('${iso}', ${off})" class="px-2 py-1 rounded ${off ? 'bg-emerald-600' : 'bg-slate-500'} text-white text-xs font-semibold">${off ? 'Ligar' : 'Não é feriado'}</button>`}
+        </div>`; }).join('')}
+      </div>
+      <div class="mt-4 rounded-xl border border-slate-200 dark:border-slate-700 p-3">
+        <div class="text-xs font-bold uppercase text-slate-600 dark:text-slate-300 mb-2">Acrescentar feriado (Araripina, São João…)</div>
+        <div class="flex flex-wrap gap-2 items-end">
+          <input id="ferData" type="date" class="${inp()} w-40">
+          <input id="ferNome" placeholder="Nome do feriado" class="${inp()} flex-1 min-w-[160px]">
+          <label class="flex items-center gap-1 text-xs"><input id="ferAbre" type="checkbox"> Loja abre</label>
+          <button id="ferAdd" class="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold">+ Acrescentar</button>
+        </div>
+      </div>
+      <p class="text-xs text-slate-500 mt-3"><b>Loja fecha</b>: ninguém fica escalado, ninguém leva falta e a meta da semana diminui. Para chamar alguém, clique no dia dele na escala.<br>
+        <b>Loja abre</b>: segue a escala normal. Quem trabalhar no feriado ganha as horas no <b>banco de horas</b> (folgar em até 30 dias ou pagar em dobro).</p>`,
+    footer: `<button class="px-4 py-2 rounded-lg bg-brand-700 text-white text-sm font-semibold" onclick="closeModal();feriadosAno=null;rerenderAtual()">Fechar</button>`
+  });
+  document.getElementById('ferAdd').addEventListener('click', () => {
+    const iso = document.getElementById('ferData').value, nome = document.getElementById('ferNome').value.trim();
+    if (!iso || !nome) { toast('Informe a data e o nome', 'error'); return; }
+    E.feriados[iso] = { nome, abre: document.getElementById('ferAbre').checked };
+    delete E.feriadosOff[iso];
+    feriadosAno = Number(iso.slice(0, 4));
+    persist(); feriadosForm(); toast('Feriado acrescentado', 'success');
+  });
+}
+function feriadoAbre(iso, abre) {
+  const E = escalaCfg(), f = escFeriado(iso); if (!f) return;
+  E.feriados[iso] = { ...(E.feriados[iso] || {}), nome: f.nome, abre };
+  if (!abre && f.nacional && E.feriados[iso].nome === feriadosNacionais(Number(iso.slice(0, 4)))[iso]) delete E.feriados[iso];
+  persist(); feriadosForm();
+}
+function feriadoLigar(iso, ligar) {
+  const E = escalaCfg();
+  if (ligar) delete E.feriadosOff[iso]; else E.feriadosOff[iso] = true;
+  persist(); feriadosForm();
+}
+function feriadoExcluir(iso) {
+  const E = escalaCfg(); delete E.feriados[iso]; persist(); feriadosForm();
+}
+function rerenderAtual() {
+  const h = location.hash || '';
+  if (h.startsWith('#/ponto')) renderPonto(); else if (h.startsWith('#/escala')) renderEscala();
+}
+window.feriadosForm = feriadosForm; window.feriadoAbre = feriadoAbre; window.feriadoLigar = feriadoLigar; window.feriadoExcluir = feriadoExcluir; window.rerenderAtual = rerenderAtual;
 
 function escGruposForm() {
   const emps = empsOrdenados();
@@ -4237,9 +4353,13 @@ function pontoBatidas(empId, iso) {
   return { lista: todas, editado: false };
 }
 /* Primeiro dia com batida importada (antes disso o relógio não gravava: não é falta) */
+let _pontoIniCache = null;
 function pontoInicio() {
+  const b = pontoCfg().batidas;
+  if (_pontoIniCache && _pontoIniCache.ref === b && _pontoIniCache.n === Object.keys(b).length) return _pontoIniCache.ini;
   let ini = '';
-  Object.values(pontoCfg().batidas).forEach(dias => Object.keys(dias).forEach(iso => { if (!ini || iso < ini) ini = iso; }));
+  Object.values(b).forEach(dias => Object.keys(dias).forEach(iso => { if (!ini || iso < ini) ini = iso; }));
+  _pontoIniCache = { ref: b, n: Object.keys(b).length, ini };
   return ini;
 }
 /* Calcula o dia: remove batida repetida, junta em pares, desconta almoço se só bateu 2 vezes */
@@ -4255,19 +4375,28 @@ function pontoDia(emp, iso) {
   const ed = p.edit[emp.id]?.[iso] || {};
   const abono = Number(ed.abonoMin) || 0;
   const esc = escStatus(emp, iso);
+  const fer = escFeriado(iso);
   const impar = limpas.length % 2 === 1;
   let situ = 'ok';
   if (esc === 'FE') situ = 'ferias';
   else if (!limpas.length) {
     const ini = pontoInicio();
     if (abono || ed.just) situ = 'abonado';
+    else if (esc === 'H' || (fer && esc !== 'T' && esc !== 'B')) situ = 'feriado';
+    else if (esc === 'B') situ = 'folgabh';
     else if (esc !== 'T') situ = 'folga';
     else if (!ini || iso < ini || iso >= todayISO()) situ = 'semdados';   // antes do relógio, hoje ou futuro: ainda não é falta
     else situ = 'falta';
   }
   else if (impar) situ = 'incompleto';
-  else if (esc === 'F' || esc === 'X') situ = 'extra';
-  return { batidas: limpas, repetidas: lista.length - limpas.length, min: Math.max(0, min) + abono, trabalhado: Math.max(0, min), almoco, abono, esc, situ, impar, editado, obs: ed.obs || '', just: ed.just || '' };
+  else if (fer) situ = 'feriadotrab';
+  else if (esc === 'F' || esc === 'X' || esc === 'H') situ = 'extra';
+  return { batidas: limpas, repetidas: lista.length - limpas.length, min: Math.max(0, min) + abono, trabalhado: Math.max(0, min), almoco, abono, esc, situ, impar, editado, obs: ed.obs || '', just: ed.just || '', feriado: fer ? fer.nome : '' };
+}
+/* Horas que a pessoa devia fazer no dia: jornada do dia se escalada (ou folga BH, que desconta do banco); feriado = 0 */
+function pontoEsperado(d, hd) {
+  if (d.situ === 'semdados' || d.feriado) return 0;
+  return (d.esc === 'T' || d.esc === 'B') ? hd : 0;
 }
 const pontoCarga = (empId) => Number(pontoCfg().cargaEmp[empId]) || Number(pontoCfg().config.cargaSemanal) || 42;
 function pontoEmps(ini) {
@@ -4300,6 +4429,9 @@ function renderPonto() {
     ferias:     'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-200',
     abonado:    'bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-200',
     semdados:   'bg-slate-50 text-slate-400 border border-dashed border-slate-300 dark:bg-slate-800/50 dark:border-slate-700',
+    feriado:    'bg-rose-50 text-rose-500 dark:bg-rose-900/20 dark:text-rose-300',
+    feriadotrab:'bg-rose-200 text-rose-900 dark:bg-rose-800/60 dark:text-rose-100',
+    folgabh:    'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200',
   };
   const celula = (e, iso) => {
     const d = pontoDia(e, iso);
@@ -4309,11 +4441,14 @@ function renderPonto() {
     else if (d.situ === 'falta') topo = futuro ? 'Escalado' : 'FALTA';
     else if (d.situ === 'folga') topo = d.esc === 'X' ? 'Fechado' : 'Folga';
     else if (d.situ === 'semdados') topo = iso >= hoje ? 'Escalado' : 'Sem registro';
+    else if (d.situ === 'feriado') topo = '🎉 Feriado';
+    else if (d.situ === 'folgabh') topo = 'Folga BH';
+    else if (d.situ === 'feriadotrab') topo = '🎉 ' + pHoras(d.min);
     else if (d.situ === 'abonado') topo = (d.just ? (d.just.startsWith('ATESTADO') ? '🩺 Atestado' : '✔️ ' + d.just.charAt(0) + d.just.slice(1).toLowerCase()) : 'Abonado') + (d.abono ? ' ' + pHoras(d.abono) : '');
     else topo = pHoras(d.min) + (d.situ === 'incompleto' ? ' ⚠️' : '');
     const cls = futuro && d.situ === 'falta' ? estilo.folga : estilo[d.situ];
     const sub = d.batidas.length ? d.batidas.join(' ') : '';
-    const tip = [d.batidas.length ? 'Batidas: ' + d.batidas.join(', ') : 'Sem batida', d.almoco ? `Descontado almoço de ${pHoras(d.almoco)} (só 2 batidas)` : '', d.repetidas ? `${d.repetidas} batida(s) repetida(s) ignorada(s)` : '', d.impar ? 'Número ímpar de batidas: falta uma entrada ou saída' : '', d.situ === 'extra' ? 'Trabalhou em dia de folga/fechado na escala' : '', d.abono ? 'Abono: ' + pHoras(d.abono) : '', d.obs ? 'Obs: ' + d.obs : '', d.editado ? 'Batidas corrigidas à mão' : ''].filter(Boolean).join('\n');
+    const tip = [d.batidas.length ? 'Batidas: ' + d.batidas.join(', ') : 'Sem batida', d.almoco ? `Descontado almoço de ${pHoras(d.almoco)} (só 2 batidas)` : '', d.repetidas ? `${d.repetidas} batida(s) repetida(s) ignorada(s)` : '', d.impar ? 'Número ímpar de batidas: falta uma entrada ou saída' : '', d.situ === 'extra' ? 'Trabalhou em dia de folga/fechado na escala' : '', d.feriado ? '🎉 Feriado: ' + d.feriado + (d.situ === 'feriadotrab' ? ' (horas vão para o banco)' : '') : '', d.situ === 'folgabh' ? 'Folga para compensar o banco de horas' : '', d.abono ? 'Abono: ' + pHoras(d.abono) : '', d.obs ? 'Obs: ' + d.obs : '', d.editado ? 'Batidas corrigidas à mão' : ''].filter(Boolean).join('\n');
     return `<td class="p-1"><button onclick="pontoDiaForm('${e.id}','${iso}')" title="${escape(tip)}" class="w-full rounded-md px-1 py-1.5 text-[11px] font-bold ${cls} ${d.editado || d.obs ? 'outline outline-2 outline-offset-1 outline-blue-400' : ''} hover:opacity-80">
       <div>${topo}${d.almoco ? '<span class="font-normal opacity-70">*</span>' : ''}</div>${sub ? `<div class="font-mono font-normal text-[9px] opacity-80 leading-tight">${sub}</div>` : ''}</button></td>`;
   };
@@ -4325,6 +4460,7 @@ function renderPonto() {
     const incomp = ds.filter(d => d.situ === 'incompleto').length;
     const justif = ds.filter(d => d.situ === 'abonado').length;
     const ok = Math.abs(saldo) < 1;
+    const bh = pontoBanco(e);
     return `<tr class="border-b border-slate-100 dark:border-slate-800">
       <td class="px-3 py-2 min-w-[180px]"><div class="font-semibold text-sm text-brand-800 dark:text-white">${escape(e.name)}</div>
         <div class="text-[11px] text-slate-500">${escape(e.cargo || '')}${grupoDe(e) ? ' · ' + escape(grupoDe(e)) : ''}${faltas ? ` · <b class="text-red-600">${faltas} falta(s)</b>` : ''}${incomp ? ` · <b class="text-amber-600">${incomp} incompleto(s)</b>` : ''}${justif ? ` · <b class="text-teal-600">${justif} justificada(s)</b>` : ''}</div></td>
@@ -4332,9 +4468,12 @@ function renderPonto() {
       <td class="px-2 py-2 text-right font-mono font-bold text-sm">${pHoras(total)}</td>
       <td class="px-2 py-2 text-right font-mono text-xs text-slate-500"><button onclick="pontoCargaForm('${e.id}')" class="hover:underline" title="Mudar a carga semanal deste funcionário">${pHoras(meta)}</button></td>
       <td class="px-2 py-2 text-right font-mono font-bold text-sm ${ok ? 'text-emerald-600' : saldo > 0 ? 'text-blue-600' : 'text-red-600'}">${ok ? '✅' : (saldo > 0 ? '+' : '') + pHoras(saldo)}</td>
+      <td class="px-2 py-2 text-right"><button onclick="pontoBancoForm('${e.id}')" title="Banco de horas acumulado até ontem — clique para ver, compensar ou pagar" class="font-mono font-bold text-sm hover:underline ${bh.vencidoMin ? 'text-red-600' : bh.aVencerMin ? 'text-amber-600' : bh.saldo > 0 ? 'text-blue-600' : bh.saldo < 0 ? 'text-red-600' : 'text-slate-400'}">${bh.saldo ? (bh.saldo > 0 ? '+' : '') + pHoras(bh.saldo) : '0h00'}${bh.vencidoMin ? ' ⏰' : bh.aVencerMin ? ' ⏳' : ''}</button></td>
       <td class="px-2 py-2 text-center">${(() => { const a = (pontoCfg().assin || {})['S:' + ini]?.[e.id]; return `<button onclick="pontoAssinSemana('${e.id}')" title="${a ? 'Assinou em ' + fmtDate(a.em) + (a.por ? ' · marcado por ' + escape(a.por) : '') + ' (clique para desmarcar)' : 'Clique quando ele assinar o espelho da semana'}" class="text-lg ${a ? '' : 'opacity-25 hover:opacity-70'}">${a ? '✅' : '✍️'}</button>`; })()}</td>
     </tr>`;
   }).join('');
+  const bancos = temDados ? todos.map(e => [e, pontoBanco(e)]) : [];
+  const vencidosBH = bancos.filter(([, b]) => b.vencidoMin), aVencerBH = bancos.filter(([, b]) => !b.vencidoMin && b.aVencerMin);
   const chipG = (g, txt) => `<button onclick="pontoGrupo='${escape(g)}';renderPonto()" class="px-3 py-1.5 rounded-full text-xs font-semibold border ${pontoGrupo === g ? 'bg-violet-600 text-white border-violet-600' : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700'}">${txt}</button>`;
 
   document.getElementById('page').innerHTML = `
@@ -4357,6 +4496,10 @@ function renderPonto() {
     ${!temDados ? `<div class="mb-4 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 p-8 text-center">
       <div class="text-4xl mb-2">⏱️</div><div class="font-display font-bold text-lg">Nenhuma batida importada ainda</div>
       <div class="text-sm text-slate-500 mt-1">Tire o arquivo <b>ALOG_001.txt</b> do relógio de ponto (pendrive) e clique em <b>Importar TXT do relógio</b>.<br>Pode importar de novo sempre que quiser: as batidas repetidas são ignoradas.</div></div>` : ''}
+    ${vencidosBH.length || aVencerBH.length ? `<div class="mb-4 rounded-xl border ${vencidosBH.length ? 'border-red-300 bg-red-50 dark:bg-red-900/20 text-red-800 dark:text-red-200' : 'border-amber-300 bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-200'} p-3 text-sm">
+      🏦 <b>Banco de horas:</b>
+      ${vencidosBH.length ? `⏰ vencidas (mais de 30 dias): ${vencidosBH.map(([e, b]) => `<button onclick="pontoBancoForm('${e.id}')" class="underline font-semibold">${escape(e.name.split(' ')[0])} ${pHoras(b.vencidoMin)}</button>`).join(', ')}. Dê a folga logo ou pague. ` : ''}
+      ${aVencerBH.length ? `⏳ vencem em até 7 dias: ${aVencerBH.map(([e, b]) => `<button onclick="pontoBancoForm('${e.id}')" class="underline font-semibold">${escape(e.name.split(' ')[0])} ${pHoras(b.aVencerMin)}</button>`).join(', ')}.` : ''}</div>` : ''}
     ${semLigar.length ? `<div class="mb-4 rounded-xl border border-violet-300 bg-violet-50 dark:bg-violet-900/20 p-3 text-sm text-violet-800 dark:text-violet-200 flex flex-wrap items-center gap-2">
       🔗 ${semLigar.length} nome(s) do relógio ainda não ligado(s) a um funcionário: ${semLigar.map(en => '<b>' + escape(p.nomes[en]) + '</b>').join(', ')}.
       <button onclick="pontoMapaForm()" class="ml-auto px-3 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold">Ligar nomes</button></div>` : ''}
@@ -4367,9 +4510,9 @@ function renderPonto() {
         <thead><tr class="bg-brand-800 text-white text-xs">
           <th class="text-left px-3 py-3">Funcionário</th>
           ${dias.map(iso => `<th class="px-1 py-2 text-center ${iso === hoje ? 'bg-accent-500' : ''}">${nomesDia[escParse(iso).getDay()]}<br><span class="font-normal opacity-80">${iso.slice(8)}/${iso.slice(5, 7)}</span></th>`).join('')}
-          <th class="px-2 py-3 text-right">Total</th><th class="px-2 py-3 text-right">Meta</th><th class="px-2 py-3 text-right">Saldo</th><th class="px-2 py-3 text-center" title="Assinou o espelho desta semana">✍️</th>
+          <th class="px-2 py-3 text-right">Total</th><th class="px-2 py-3 text-right">Meta</th><th class="px-2 py-3 text-right">Saldo</th><th class="px-2 py-3 text-right" title="Banco de horas acumulado">Banco</th><th class="px-2 py-3 text-center" title="Assinou o espelho desta semana">✍️</th>
         </tr></thead>
-        <tbody>${linhas || `<tr><td colspan="12" class="text-center py-8 text-slate-500">Nenhum funcionário nesta semana.</td></tr>`}</tbody>
+        <tbody>${linhas || `<tr><td colspan="13" class="text-center py-8 text-slate-500">Nenhum funcionário nesta semana.</td></tr>`}</tbody>
       </table>
       <div class="px-4 py-3 text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-100 dark:border-slate-800">
         <span><b class="text-emerald-600">Verde</b> = horas do dia</span>
@@ -4378,6 +4521,9 @@ function renderPonto() {
         <span><b class="text-violet-600">Roxo</b> = bateu em dia de folga/fechado</span>
         <span><b>*</b> = só 2 batidas: descontado ${pHoras(cfg.almocoMin)} de almoço</span>
         <span><b class="text-teal-600">Verde-água</b> = falta justificada (atestado…), horas abonadas</span>
+        <span><b class="text-rose-600">🎉 Feriado</b> = não conta falta; se trabalhou, as horas vão para o banco</span>
+        <span><b class="text-indigo-600">Folga BH</b> = folga que desconta do banco de horas</span>
+        <span><b>Banco</b> = saldo acumulado até ontem (30 dias para compensar) · ⏳ vence em 7 dias · ⏰ vencido</span>
         <span><b class="text-blue-600">Contorno azul</b> = corrigido à mão / com observação</span>
         <span><b>✍️ / ✅</b> = assinou o espelho da semana (clique para marcar)</span>
         <span>Clique no dia para ver ou corrigir as batidas. Meta semanal: ${cfg.cargaSemanal}h (clique na meta para mudar de uma pessoa).</span>
@@ -4455,7 +4601,7 @@ function pontoDiaForm(empId, iso) {
   const d = pontoDia(e, iso);
   const ed = p.edit[empId]?.[iso] || {};
   const importadas = (() => { const ens = Object.keys(p.mapa).filter(en => p.mapa[en] === empId); return [...new Set(ens.flatMap(en => p.batidas[en]?.[iso] || []))].sort(); })();
-  const escTxt = { T: 'Trabalha', F: 'Folga', X: 'Fechado', FE: 'Férias', I: '—' }[d.esc];
+  const escTxt = ({ T: 'Trabalha', F: 'Folga', X: 'Fechado', FE: 'Férias', I: '—', H: 'Feriado', B: 'Folga BH' }[d.esc]) + (d.feriado && d.esc !== 'H' ? ' · 🎉 ' + escape(d.feriado) : d.feriado ? ' (' + escape(d.feriado) + ')' : '');
   openModal({
     title: `${escape(e.name)} · ${fmtDate(iso)}`,
     body: `<div class="text-sm mb-3">Na escala: <b>${escTxt}</b> · Horas do dia: <b>${pHoras(d.min)}</b>${d.almoco ? ` (já descontado ${pHoras(d.almoco)} de almoço)` : ''}</div>
@@ -4534,6 +4680,9 @@ function pontoPDF() {
       if (d.situ === 'falta') return dias[i] > todayISO() ? '' : 'FALTA';
       if (d.situ === 'folga') return d.esc === 'X' ? '-' : 'Folga';
       if (d.situ === 'semdados') return '';
+      if (d.situ === 'feriado') return 'Feriado';
+      if (d.situ === 'folgabh') return 'Folga BH';
+      if (d.situ === 'feriadotrab') return `FERIADO ${pHoras(d.min)}${d.almoco ? '*' : ''}\n${d.batidas.join(' ')}`;
       if (d.situ === 'abonado') return `${d.just ? (d.just.startsWith('ATESTADO') ? 'ATESTADO' : d.just) : 'ABONADO'}\n${pHoras(d.abono)}`;
       return `${pHoras(d.min)}${d.situ === 'incompleto' ? ' !' : ''}${d.almoco ? '*' : ''}\n${d.batidas.join(' ')}`;
     }), pHoras(total), pHoras(meta), Math.abs(saldo) < 1 ? 'OK' : (saldo > 0 ? '+' : '') + pHoras(saldo)];
@@ -4587,17 +4736,135 @@ function pontoResumo(e, dias) {
   const hoje = todayISO();
   const ds = dias.map(iso => ({ iso, ...pontoDia(e, iso) }));
   const hd = pontoHorasDia(e.id);
-  const escalados = ds.filter(d => d.esc === 'T' && d.situ !== 'semdados').length;
+  const escalados = ds.filter(d => pontoEsperado(d, hd) > 0).length;
   const trabalhado = ds.reduce((s, d) => s + d.trabalhado, 0);
   const abonado = ds.reduce((s, d) => s + d.abono, 0);
   const total = trabalhado + abonado;
   const semanaCheia = dias.length === 7 && escParse(dias[0]).getDay() === 1 && !ds.some(d => d.situ === 'semdados');
-  const meta = semanaCheia ? pontoCarga(e.id) * 60 : escalados * hd;
-  return { ds, trabalhado, abonado, total, meta, saldo: total - meta, escalados,
+  // feriado em dia que seria de trabalho tira a jornada do dia da meta da semana
+  const ferUteis = ds.filter(d => d.feriado && escStatusBase(e, d.iso, true) === 'T').length;
+  const meta = semanaCheia ? Math.max(0, pontoCarga(e.id) * 60 - ferUteis * hd) : escalados * hd;
+  const feriadoMin = ds.filter(d => d.situ === 'feriadotrab').reduce((s, d) => s + d.trabalhado, 0);
+  const folgaMin = ds.filter(d => d.situ === 'extra').reduce((s, d) => s + d.trabalhado, 0);
+  return { ds, trabalhado, abonado, total, meta, saldo: total - meta, escalados, feriadoMin, folgaMin,
+    feriados: ds.filter(d => d.feriado).length, folgasBH: ds.filter(d => d.situ === 'folgabh').length,
     faltas: ds.filter(d => d.situ === 'falta' && d.iso <= hoje).length,
     justif: ds.filter(d => d.situ === 'abonado').length,
     incomp: ds.filter(d => d.situ === 'incompleto').length };
 }
+/* ===== BANCO DE HORAS (compensar em até 30 dias) =====
+   Cada dia com hora a mais vira um "lote" que vence em 30 dias. Folga BH e dias com hora a menos gastam os lotes
+   mais antigos primeiro. Faltas não entram (são desconto). Lote vencido = dar folga logo ou pagar.
+   Tipos: feriado (100%) · folga = trabalhou no dia de descanso (100%) · extra = ficou além da jornada (50%)
+   Pagamentos: state.ponto.bhPag = { empId: [{ id, data, min, tipo, valor, bonId }] } */
+const BH_PRAZO = 30;
+const BH_TIPO = { feriado: { nome: 'Feriado trabalhado', pct: 100 }, folga: { nome: 'Trabalho na folga', pct: 100 }, extra: { nome: 'Hora a mais', pct: 50 } };
+function pontoBanco(e, ate) {
+  const p = pontoCfg(), hoje = todayISO();
+  const fim = ate || escAddDias(hoje, -1);
+  const vazio = { lots: [], credito: 0, debito: 0, saldo: 0, vencidoMin: 0, aVencerMin: 0, proxVence: '', pendentes: 0, porTipo: {} };
+  let ini = pontoInicio(); if (!ini) return vazio;
+  if (e.admissao && e.admissao > ini) ini = e.admissao;
+  const tol = Number(p.config.toleranciaBH ?? 10);
+  const hd = pontoHorasDia(e.id);
+  const pags = (p.bhPag?.[e.id] || []).slice().sort((a, b) => a.data.localeCompare(b.data));
+  const lots = []; let debito = 0, pi = 0, pendentes = 0;
+  const consumir = (min, tipo) => { for (const l of lots) { if (min <= 0) break; if (tipo && l.tipo !== tipo) continue; const x = Math.min(l.resto, min); l.resto -= x; min -= x; } return min; };
+  for (let d = ini; d <= fim; d = escAddDias(d, 1)) {
+    while (pi < pags.length && pags[pi].data <= d) { consumir(pags[pi].min, pags[pi].tipo); pi++; }
+    const dia = pontoDia(e, d);
+    if (dia.situ === 'incompleto') { pendentes++; continue; }
+    if (dia.situ === 'falta' || dia.situ === 'ferias' || dia.situ === 'semdados') continue;
+    let sd = dia.min - pontoEsperado(dia, hd);
+    if (Math.abs(sd) <= tol) continue;
+    if (sd > 0) {
+      const x = Math.min(debito, sd); debito -= x; sd -= x;
+      const tipo = dia.situ === 'feriadotrab' ? 'feriado' : dia.situ === 'extra' ? 'folga' : 'extra';
+      if (sd > 0) lots.push({ iso: d, min: sd, resto: sd, tipo, nome: dia.feriado || '', vence: escAddDias(d, BH_PRAZO) });
+    } else debito += consumir(-sd);
+  }
+  for (; pi < pags.length; pi++) consumir(pags[pi].min, pags[pi].tipo);
+  const vivos = lots.filter(l => l.resto > 0);
+  const credito = vivos.reduce((s, l) => s + l.resto, 0);
+  const em7 = escAddDias(hoje, 7);
+  const venc = vivos.filter(l => l.vence < hoje), aV = vivos.filter(l => l.vence >= hoje && l.vence <= em7);
+  const porTipo = {}; vivos.forEach(l => { porTipo[l.tipo] = (porTipo[l.tipo] || 0) + l.resto; });
+  return { lots: vivos, credito, debito, saldo: credito - debito, pendentes, porTipo,
+    vencidoMin: venc.reduce((s, l) => s + l.resto, 0), vencidos: venc,
+    aVencerMin: aV.reduce((s, l) => s + l.resto, 0), proxVence: vivos.length ? vivos[0].vence : '' };
+}
+const pontoValorHora = (e) => (Number(e.salario) || 0) / ((pontoCarga(e.id) || 42) * 5);
+function pontoBhValor(e, min, tipo) { return Math.round(min / 60 * pontoValorHora(e) * (1 + BH_TIPO[tipo].pct / 100) * 100) / 100; }
+
+function pontoBancoForm(empId) {
+  const e = state.employees.find(x => x.id === empId); if (!e) return;
+  const p = pontoCfg(), b = pontoBanco(e), hoje = todayISO();
+  const pags = (p.bhPag?.[empId] || []).slice().sort((a, b2) => b2.data.localeCompare(a.data));
+  const somaV = {}; b.vencidos.forEach(l => { somaV[l.tipo] = (somaV[l.tipo] || 0) + l.resto; });
+  const totalV = Object.entries(somaV).reduce((s, [t, m]) => s + pontoBhValor(e, m, t), 0);
+  const totalT = Object.entries(b.porTipo).reduce((s, [t, m]) => s + pontoBhValor(e, m, t), 0);
+  const nomesDia = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  openModal({
+    title: '🏦 Banco de horas — ' + escape(e.name),
+    body: `<div class="grid grid-cols-3 gap-2 mb-3 text-center">
+        <div class="rounded-xl p-2 ${b.saldo >= 0 ? 'bg-blue-50 dark:bg-blue-900/20' : 'bg-red-50 dark:bg-red-900/20'}"><div class="text-[10px] uppercase font-bold text-slate-500">Saldo</div><div class="font-mono font-black text-lg ${b.saldo >= 0 ? 'text-blue-700' : 'text-red-600'}">${b.saldo > 0 ? '+' : ''}${pHoras(b.saldo)}</div></div>
+        <div class="rounded-xl p-2 bg-amber-50 dark:bg-amber-900/20"><div class="text-[10px] uppercase font-bold text-slate-500">Vence em 7 dias</div><div class="font-mono font-black text-lg text-amber-600">${pHoras(b.aVencerMin)}</div></div>
+        <div class="rounded-xl p-2 bg-red-50 dark:bg-red-900/20"><div class="text-[10px] uppercase font-bold text-slate-500">Vencido (+30 dias)</div><div class="font-mono font-black text-lg text-red-600">${pHoras(b.vencidoMin)}</div></div>
+      </div>
+      ${b.debito ? `<div class="mb-2 text-xs rounded-lg bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 p-2">Ele está <b>devendo ${pHoras(b.debito)}</b> (folgou ou fez menos horas do que tinha no banco). As próximas horas a mais pagam essa dívida.</div>` : ''}
+      ${b.pendentes ? `<div class="mb-2 text-xs rounded-lg bg-amber-50 dark:bg-amber-900/20 text-amber-700 p-2">⚠️ ${b.pendentes} dia(s) com batida faltando não entraram no banco. Corrija no cartão de ponto.</div>` : ''}
+      <div class="text-xs font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">Horas guardadas</div>
+      <div class="max-h-[30vh] overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700">
+        <table class="w-full text-xs"><thead><tr class="bg-slate-100 dark:bg-slate-800"><th class="text-left px-2 py-1">Dia</th><th class="text-left px-2 py-1">Origem</th><th class="text-right px-2 py-1">Horas</th><th class="text-right px-2 py-1">Vence</th></tr></thead>
+        <tbody>${b.lots.map(l => { const v = l.vence < hoje, q = !v && l.vence <= escAddDias(hoje, 7);
+          return `<tr class="border-t border-slate-100 dark:border-slate-800 ${v ? 'bg-red-50 dark:bg-red-900/20' : q ? 'bg-amber-50 dark:bg-amber-900/10' : ''}">
+            <td class="px-2 py-1 font-mono">${nomesDia[escParse(l.iso).getDay()]} ${fmtDate(l.iso).slice(0, 5)}</td>
+            <td class="px-2 py-1">${l.tipo === 'feriado' ? '🎉 ' + escape(l.nome || 'Feriado') : BH_TIPO[l.tipo].nome} <span class="text-slate-400">(${BH_TIPO[l.tipo].pct}%)</span></td>
+            <td class="px-2 py-1 text-right font-mono font-bold">${pHoras(l.resto)}</td>
+            <td class="px-2 py-1 text-right font-mono ${v ? 'text-red-600 font-bold' : q ? 'text-amber-600 font-bold' : ''}">${v ? 'VENCIDO' : fmtDate(l.vence).slice(0, 5)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="text-center py-4 text-slate-500">Nenhuma hora guardada.</td></tr>'}</tbody></table>
+      </div>
+      <div class="mt-3 text-xs text-slate-600 dark:text-slate-300">Para <b>compensar</b>: marque <b>Folga BH</b> na escala (clique no dia dele até ficar azul). Ela desconta ${pHoras(pontoHorasDia(empId))} do banco.<br>
+        Valor da hora: ${fmtBRL(pontoValorHora(e))} (salário ÷ ${pontoCarga(empId) * 5}h). Feriado e folga trabalhada = +100% · hora a mais = +50%.</div>
+      ${pags.length ? `<div class="text-xs font-bold uppercase text-slate-600 dark:text-slate-300 mt-3 mb-1">Já pagas</div>
+        ${pags.map(x => `<div class="flex items-center gap-2 text-xs py-1 border-t border-slate-100 dark:border-slate-800"><span class="font-mono">${fmtDate(x.data)}</span><span class="flex-1">${pHoras(x.min)} · ${BH_TIPO[x.tipo].nome} ${BH_TIPO[x.tipo].pct}%</span><b class="font-mono">${fmtBRL(x.valor)}</b>
+          <button onclick="pontoBhDesfazer('${empId}','${x.id}')" class="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-semibold">Desfazer</button></div>`).join('')}` : ''}`,
+    footer: `<button class="mr-auto px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold" onclick="closeModal()">Fechar</button>
+      ${b.vencidoMin ? `<button onclick="pontoBhPagar('${empId}','vencidas')" class="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold">💰 Pagar vencidas (${fmtBRL(totalV)})</button>` : ''}
+      ${b.credito ? `<button onclick="pontoBhPagar('${empId}','tudo')" class="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold">💰 Pagar tudo (${fmtBRL(totalT)})</button>` : ''}`
+  });
+}
+function pontoBhPagar(empId, modo) {
+  const e = state.employees.find(x => x.id === empId); if (!e) return;
+  const p = pontoCfg(), b = pontoBanco(e);
+  const lista = modo === 'vencidas' ? b.vencidos : b.lots;
+  const soma = {}; lista.forEach(l => { soma[l.tipo] = (soma[l.tipo] || 0) + l.resto; });
+  const itens = Object.entries(soma).filter(([, m]) => m > 0);
+  if (!itens.length) return;
+  if (!(Number(e.salario) > 0)) { toast('Cadastre o salário do funcionário para calcular o valor', 'error'); return; }
+  const total = itens.reduce((s, [t, m]) => s + pontoBhValor(e, m, t), 0);
+  confirmAction(`Lançar ${fmtBRL(total)} de hora extra para ${e.name}? Entra em Comissões e Bônus (bonificação) com a data de hoje e sai do banco de horas.`, () => {
+    p.bhPag = p.bhPag || {}; p.bhPag[empId] = p.bhPag[empId] || [];
+    itens.forEach(([tipo, min]) => {
+      const valor = pontoBhValor(e, min, tipo), bonId = uid();
+      state.bonificacoes.push({ id: bonId, employeeId: empId, data: todayISO(), valor, motivo: `Hora extra ${BH_TIPO[tipo].pct}%`,
+        obs: `${pHoras(min)} · ${BH_TIPO[tipo].nome} · banco de horas` });
+      p.bhPag[empId].push({ id: uid(), data: todayISO(), min, tipo, valor, bonId });
+    });
+    persist(); closeModal(); renderPonto(); toast('Hora extra lançada na folha', 'success');
+  });
+}
+function pontoBhDesfazer(empId, pagId) {
+  const p = pontoCfg(), l = p.bhPag?.[empId] || [];
+  const x = l.find(y => y.id === pagId); if (!x) return;
+  confirmAction('Desfazer este pagamento? A bonificação é apagada e as horas voltam para o banco.', () => {
+    state.bonificacoes = state.bonificacoes.filter(bn => bn.id !== x.bonId);
+    p.bhPag[empId] = l.filter(y => y.id !== pagId);
+    if (!p.bhPag[empId].length) delete p.bhPag[empId];
+    persist(); closeModal(); renderPonto(); pontoBancoForm(empId);
+  });
+}
+window.pontoBancoForm = pontoBancoForm; window.pontoBhPagar = pontoBhPagar; window.pontoBhDesfazer = pontoBhDesfazer;
+
 const pontoAssin = (chave) => { const p = pontoCfg(); p.assin = p.assin || {}; return p.assin[chave] = p.assin[chave] || {}; };
 function pontoMarcarAssinou(chave, empId, marcado) {
   const a = pontoAssin(chave);
@@ -4675,7 +4942,7 @@ function pontoEspelhoPDF(P, emps) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF();
   const nomesDia = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
-  const escTxt = { T: 'TRABALHA', F: 'FOLGA', X: 'FECHADO', FE: 'FÉRIAS', I: '-' };
+  const escTxt = { T: 'TRABALHA', F: 'FOLGA', X: 'FECHADO', FE: 'FÉRIAS', I: '-', H: 'FERIADO', B: 'FOLGA BH' };
   const hoje = todayISO();
   const hm = (min) => { if (!min) return ''; const a = Math.abs(Math.round(min)); return `${min < 0 ? '-' : ''}${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}`; };
   const hm0 = (min) => hm(min) || '00:00';
@@ -4711,11 +4978,12 @@ function pontoEspelhoPDF(P, emps) {
       const esperado = d.esc === 'T' ? hd : 0;
       // DESC. = jornada do dia quando faltou sem justificativa · EXTRAS = trabalhou em dia de folga/fechado
       const desc = d.situ === 'falta' && !futuro ? esperado : 0;
-      const extras = d.situ === 'extra' ? d.trabalhado : 0;
+      const extras = d.situ === 'extra' || d.situ === 'feriadotrab' ? d.trabalhado : 0;
       let marc = d.batidas.join('   ');
-      if (!marc) marc = d.situ === 'ferias' ? 'FÉRIAS' : d.situ === 'abonado' ? (d.just ? d.just : 'ABONADO') : d.situ === 'falta' && !futuro ? 'FALTA' : '';
+      if (!marc) marc = d.situ === 'ferias' ? 'FÉRIAS' : d.situ === 'abonado' ? (d.just ? d.just : 'ABONADO') : d.situ === 'falta' && !futuro ? 'FALTA'
+        : d.situ === 'feriado' ? 'FERIADO - ' + d.feriado.toUpperCase() : d.situ === 'folgabh' ? 'FOLGA BANCO DE HORAS' : '';
       else if (d.situ === 'incompleto') marc += '   (falta batida)';
-      return [`${nomesDia[escParse(d.iso).getDay()]} ${d.iso.slice(8)}/${d.iso.slice(5, 7)}`, marc, hm(d.trabalhado), hm(desc), hm(d.abono), hm(extras), escTxt[d.esc] || ''];
+      return [`${nomesDia[escParse(d.iso).getDay()]} ${d.iso.slice(8)}/${d.iso.slice(5, 7)}`, marc, hm(d.trabalhado), hm(desc), hm(d.abono), hm(extras), d.feriado && d.esc === 'T' ? 'FERIADO' : (escTxt[d.esc] || '')];
     });
     const fonte = P.dias.length > 16 ? 7 : 8;
     doc.autoTable({
@@ -4739,20 +5007,24 @@ function pontoEspelhoPDF(P, emps) {
     const desc = body.reduce((s, b) => s + pMin(b[3] || '0:0'), 0);
     const extras = body.reduce((s, b) => s + pMin(b[5] || '0:0'), 0);
     doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.text('TOTAIS DO PERÍODO:', L + 30, y + 3); y += 5;
-    const tot = [['HORAS TRABALHADAS:', hm0(r.trabalhado)], ['TOTAL DESCONTADO:', hm0(desc)], ['HORAS ABONADAS:', hm0(r.abonado)], ['EXTRAS (dia de folga):', hm0(extras)],
-      ['FALTAS (dias):', String(r.faltas)], ['META DO PERÍODO:', hm0(r.meta)], ['SALDO BH PERÍODO:', (r.saldo > 0 ? '+' : '') + hm0(r.saldo)]];
+    const tot = [['HORAS TRABALHADAS:', hm0(r.trabalhado)], ['TOTAL DESCONTADO:', hm0(desc)], ['HORAS ABONADAS:', hm0(r.abonado)], ['EXTRAS (folga/feriado):', hm0(extras)],
+      ['FALTAS (dias):', String(r.faltas)], ['META DO PERÍODO:', hm0(r.meta)], ['SALDO DO PERÍODO:', (r.saldo > 0 ? '+' : '') + hm0(r.saldo)]];
+    const fimBH = ate < hoje ? ate : escAddDias(hoje, -1);
+    const bh = pontoBanco(e, fimBH);
+    tot.push([`BANCO DE HORAS (${fmtDate(fimBH).slice(0, 5)}):`, (bh.saldo > 0 ? '+' : '') + hm0(bh.saldo)]);
     const yTot = y;
     tot.forEach(([a, b], i) => {
       cel(L, y, 42, 6); cel(L + 42, y, 28, 6);
       doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); doc.setTextColor(0); doc.text(a, L + 1.5, y + 4.2);
-      doc.setFont('helvetica', i === tot.length - 1 ? 'bold' : 'normal'); doc.setFontSize(8.5);
-      if (i === tot.length - 1) doc.setTextColor(r.saldo < 0 ? 185 : 4, r.saldo < 0 ? 28 : 120, r.saldo < 0 ? 28 : 87);
+      doc.setFont('helvetica', i >= tot.length - 2 ? 'bold' : 'normal'); doc.setFontSize(8.5);
+      const sv = i === tot.length - 2 ? r.saldo : i === tot.length - 1 ? bh.saldo : null;
+      if (sv !== null) doc.setTextColor(sv < 0 ? 185 : 4, sv < 0 ? 28 : 120, sv < 0 ? 28 : 87);
       doc.text(b, L + 42 + 26, y + 4.2, { align: 'right' }); doc.setTextColor(0);
       y += 6;
     });
     doc.setFontSize(8); doc.setFont('helvetica', 'bold');
     doc.text(`EM DIAS:`, L, y + 5); doc.setFont('helvetica', 'normal');
-    doc.text(`FALTAS: ${r.faltas}    JUSTIFICADAS: ${r.justif}    DIAS ESCALADOS: ${r.escalados}`, L + 15, y + 5);
+    doc.text(`FALTAS: ${r.faltas}   JUSTIFICADAS: ${r.justif}   ESCALADOS: ${r.escalados}${r.feriados ? `   FERIADOS: ${r.feriados}` : ""}${r.folgasBH ? `   FOLGA BH: ${r.folgasBH}` : ""}`, L + 15, y + 5);
     // caixa da escala
     const xR = 118;
     cel(xR, yTot, R - xR, 26);
