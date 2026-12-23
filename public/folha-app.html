@@ -4567,6 +4567,15 @@ function pontoConfigForm() {
       <label class="col-span-2 flex items-center gap-2 text-sm"><input id="pcAlm" type="checkbox" ${c.descontarAlmoco ? 'checked' : ''}> Quando a pessoa só bate <b>entrada e saída</b> (2 batidas), descontar o almoço</label>
       ${fld('Almoço a descontar (min)', `<input id="pcAlmMin" type="number" value="${c.almocoMin}" class="${inp()}">`)}
       ${fld('Só se o dia passar de (horas)', `<input id="pcAlmAcima" type="number" step="0.5" value="${c.almocoAcimaDe}" class="${inp()}">`)}
+      <div class="col-span-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20 p-3">
+        <div class="text-xs font-bold uppercase text-blue-700 dark:text-blue-300 mb-1">🏦 Banco de horas começa em</div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input id="pcBhIni" type="date" value="${c.bhInicio || ''}" class="${inp()} w-44">
+          <button type="button" onclick="document.getElementById('pcBhIni').value=todayISO()" class="px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold">Zerar: começar hoje</button>
+          <button type="button" onclick="document.getElementById('pcBhIni').value=''" class="px-3 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-xs font-semibold">Desde a 1ª batida</button>
+        </div>
+        <p class="text-xs text-slate-600 dark:text-slate-300 mt-1">Tudo antes dessa data fica fora do banco (saldo zerado). Vale para todos os funcionários.</p>
+      </div>
     </div>
     <p class="text-xs text-slate-500 mt-3">Ex.: entrou 07:20 e saiu 17:40 (só 2 batidas) = 10h20 − 2h de almoço = 8h20. No sábado (07:20 às 13:00) não desconta, porque não passa de 8h.</p>`,
     footer: `<button class="px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold" onclick="closeModal()">Cancelar</button>
@@ -4574,7 +4583,8 @@ function pontoConfigForm() {
   });
   document.getElementById('pcOk').addEventListener('click', () => {
     Object.assign(c, { cargaSemanal: Number(document.getElementById('pcCarga').value) || 42, dedupMin: Number(document.getElementById('pcDedup').value) || 0,
-      descontarAlmoco: document.getElementById('pcAlm').checked, almocoMin: Number(document.getElementById('pcAlmMin').value) || 0, almocoAcimaDe: Number(document.getElementById('pcAlmAcima').value) || 0 });
+      descontarAlmoco: document.getElementById('pcAlm').checked, almocoMin: Number(document.getElementById('pcAlmMin').value) || 0, almocoAcimaDe: Number(document.getElementById('pcAlmAcima').value) || 0,
+      bhInicio: document.getElementById('pcBhIni').value || '' });
     persist(); closeModal(); renderPonto();
   });
 }
@@ -4765,6 +4775,7 @@ function pontoBanco(e, ate) {
   const vazio = { lots: [], credito: 0, debito: 0, saldo: 0, vencidoMin: 0, aVencerMin: 0, proxVence: '', pendentes: 0, porTipo: {} };
   let ini = pontoInicio(); if (!ini) return vazio;
   if (e.admissao && e.admissao > ini) ini = e.admissao;
+  if (p.config.bhInicio && p.config.bhInicio > ini) ini = p.config.bhInicio;   // banco zerado: só conta daqui em diante
   const tol = Number(p.config.toleranciaBH ?? 10);
   const hd = pontoHorasDia(e.id);
   const pags = (p.bhPag?.[e.id] || []).slice().sort((a, b) => a.data.localeCompare(b.data));
@@ -4813,6 +4824,7 @@ function pontoBancoForm(empId) {
       </div>
       ${b.debito ? `<div class="mb-2 text-xs rounded-lg bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 p-2">Ele está <b>devendo ${pHoras(b.debito)}</b> (folgou ou fez menos horas do que tinha no banco). As próximas horas a mais pagam essa dívida.</div>` : ''}
       ${b.pendentes ? `<div class="mb-2 text-xs rounded-lg bg-amber-50 dark:bg-amber-900/20 text-amber-700 p-2">⚠️ ${b.pendentes} dia(s) com batida faltando não entraram no banco. Corrija no cartão de ponto.</div>` : ''}
+      <div class="mb-2 text-[11px] text-slate-500">Contando desde <b>${fmtDate(p.config.bhInicio && p.config.bhInicio > pontoInicio() ? p.config.bhInicio : pontoInicio())}</b>. Para zerar o que veio antes: ⚙️ Configurar → "Banco de horas começa em".</div>
       <div class="text-xs font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">Horas guardadas</div>
       <div class="max-h-[30vh] overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700">
         <table class="w-full text-xs"><thead><tr class="bg-slate-100 dark:bg-slate-800"><th class="text-left px-2 py-1">Dia</th><th class="text-left px-2 py-1">Origem</th><th class="text-right px-2 py-1">Horas</th><th class="text-right px-2 py-1">Vence</th></tr></thead>
