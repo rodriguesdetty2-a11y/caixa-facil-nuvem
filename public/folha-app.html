@@ -4391,12 +4391,25 @@ function pontoDia(emp, iso) {
   else if (impar) situ = 'incompleto';
   else if (fer) situ = 'feriadotrab';
   else if (esc === 'F' || esc === 'X' || esc === 'H') situ = 'extra';
-  return { batidas: limpas, repetidas: lista.length - limpas.length, min: Math.max(0, min) + abono, trabalhado: Math.max(0, min), almoco, abono, esc, situ, impar, editado, obs: ed.obs || '', just: ed.just || '', feriado: fer ? fer.nome : '' };
+  return { batidas: limpas, repetidas: lista.length - limpas.length, min: Math.max(0, min) + abono, trabalhado: Math.max(0, min), almoco, abono, esc, situ, impar, editado, obs: ed.obs || '', just: ed.just || '', feriado: fer ? fer.nome : '', iso, empId: emp.id };
 }
-/* Horas que a pessoa devia fazer no dia: jornada do dia se escalada (ou folga BH, que desconta do banco); feriado = 0 */
-function pontoEsperado(d, hd) {
+/* Jornada do dia = carga semanal ÷ dias de trabalho da pessoa NAQUELA semana na escala
+   (5 dias → 42h ÷ 5 = 8h24 · 6 dias → 42h ÷ 6 = 7h00). Feriado conta como dia da semana, mas a jornada dele é 0. */
+function pontoJornadaDia(emp, iso) {
+  const seg = escSegunda(iso), aj = escalaCfg().ajustes;
+  let n = 0;
+  for (let i = 0; i < 7; i++) {
+    const dia = escAddDias(seg, i), base = escStatusBase(emp, dia, true);
+    if (base === 'FE' || base === 'I') continue;
+    const st = aj[dia]?.[emp.id] || base;
+    if (st === 'T' || st === 'B' || (st === 'H' && base === 'T')) n++;
+  }
+  return n ? Math.round(pontoCarga(emp.id) * 60 / Math.max(n, 5)) : 0;
+}
+/* Horas que a pessoa devia fazer no dia (folga BH conta: desconta do banco); feriado = 0 */
+function pontoEsperado(d, emp) {
   if (d.situ === 'semdados' || d.feriado) return 0;
-  return (d.esc === 'T' || d.esc === 'B') ? hd : 0;
+  return (d.esc === 'T' || d.esc === 'B') ? pontoJornadaDia(emp, d.iso) : 0;
 }
 const pontoCarga = (empId) => Number(pontoCfg().cargaEmp[empId]) || Number(pontoCfg().config.cargaSemanal) || 42;
 function pontoEmps(ini) {
@@ -4624,7 +4637,7 @@ function pontoDiaForm(empId, iso) {
           <button type="button" data-just="" class="pdJustBtn px-2.5 py-1 rounded-full text-xs font-semibold border border-slate-300 bg-white dark:bg-slate-900">✖ Não justificada</button>
         </div>
         <input type="hidden" id="pdJust" value="${escape(ed.just || '')}">
-        <div class="text-xs text-teal-800 dark:text-teal-200">Ao escolher, as horas do dia (${pHoras(pontoHorasDia(empId))}) entram como abonadas. Dá para mudar abaixo.</div>
+        <div class="text-xs text-teal-800 dark:text-teal-200">Ao escolher, as horas do dia (${pHoras(pontoJornadaDia(e, iso))}) entram como abonadas. Dá para mudar abaixo.</div>
       </div>
       <div class="grid grid-cols-2 gap-3 mt-3">
         ${fld('Horas abonadas', `<input id="pdAbono" placeholder="ex.: 08:48" class="${inp()}" value="${ed.abonoMin ? pHHMM(ed.abonoMin) : ''}">`)}
@@ -4643,7 +4656,7 @@ function pontoDiaForm(empId, iso) {
       x.classList.toggle('bg-teal-600', !!on); x.classList.toggle('text-white', !!on); x.classList.toggle('border-teal-600', !!on);
     });
     const ab = document.getElementById('pdAbono');
-    if (j && !ab.value.trim()) ab.value = pHHMM(Math.max(0, pontoHorasDia(empId) - d.trabalhado));
+    if (j && !ab.value.trim()) ab.value = pHHMM(Math.max(0, pontoJornadaDia(e, iso) - d.trabalhado));
     if (!j && importadas.length === 0) ab.value = '';
     const obs = document.getElementById('pdObs');
     if (j && !obs.value.trim()) obs.value = j.charAt(0) + j.slice(1).toLowerCase();
@@ -4741,19 +4754,17 @@ function pontoPeriodo(tipo, ref, ate) {
   const dias = Array.from({ length: 7 }, (_, i) => escAddDias(ref, i));
   return { chave: 'S:' + ref, dias, titulo: `Semana ${fmtDate(dias[0])} a ${fmtDate(dias[6])}` };
 }
-/* Totais do funcionário no período. Meta = horas do dia (carga ÷ 5) × dias escalados */
+/* Totais do funcionário no período. Meta = soma da jornada dos dias escalados */
 function pontoResumo(e, dias) {
   const hoje = todayISO();
   const ds = dias.map(iso => ({ iso, ...pontoDia(e, iso) }));
-  const hd = pontoHorasDia(e.id);
-  const escalados = ds.filter(d => pontoEsperado(d, hd) > 0).length;
+  const esp = ds.map(d => pontoEsperado(d, e));
+  const escalados = esp.filter(x => x > 0).length;
   const trabalhado = ds.reduce((s, d) => s + d.trabalhado, 0);
   const abonado = ds.reduce((s, d) => s + d.abono, 0);
   const total = trabalhado + abonado;
-  const semanaCheia = dias.length === 7 && escParse(dias[0]).getDay() === 1 && !ds.some(d => d.situ === 'semdados');
-  // feriado em dia que seria de trabalho tira a jornada do dia da meta da semana
-  const ferUteis = ds.filter(d => d.feriado && escStatusBase(e, d.iso, true) === 'T').length;
-  const meta = semanaCheia ? Math.max(0, pontoCarga(e.id) * 60 - ferUteis * hd) : escalados * hd;
+  // meta = soma da jornada de cada dia escalado (semana completa = carga semanal; feriado tira o dia)
+  const meta = esp.reduce((s, x) => s + x, 0);
   const feriadoMin = ds.filter(d => d.situ === 'feriadotrab').reduce((s, d) => s + d.trabalhado, 0);
   const folgaMin = ds.filter(d => d.situ === 'extra').reduce((s, d) => s + d.trabalhado, 0);
   return { ds, trabalhado, abonado, total, meta, saldo: total - meta, escalados, feriadoMin, folgaMin,
@@ -4777,7 +4788,6 @@ function pontoBanco(e, ate) {
   if (e.admissao && e.admissao > ini) ini = e.admissao;
   if (p.config.bhInicio && p.config.bhInicio > ini) ini = p.config.bhInicio;   // banco zerado: só conta daqui em diante
   const tol = Number(p.config.toleranciaBH ?? 10);
-  const hd = pontoHorasDia(e.id);
   const pags = (p.bhPag?.[e.id] || []).slice().sort((a, b) => a.data.localeCompare(b.data));
   const lots = []; let debito = 0, pi = 0, pendentes = 0;
   const consumir = (min, tipo) => { for (const l of lots) { if (min <= 0) break; if (tipo && l.tipo !== tipo) continue; const x = Math.min(l.resto, min); l.resto -= x; min -= x; } return min; };
@@ -4786,7 +4796,7 @@ function pontoBanco(e, ate) {
     const dia = pontoDia(e, d);
     if (dia.situ === 'incompleto') { pendentes++; continue; }
     if (dia.situ === 'falta' || dia.situ === 'ferias' || dia.situ === 'semdados') continue;
-    let sd = dia.min - pontoEsperado(dia, hd);
+    let sd = dia.min - pontoEsperado(dia, e);
     if (Math.abs(sd) <= tol) continue;
     if (sd > 0) {
       const x = Math.min(debito, sd); debito -= x; sd -= x;
@@ -4987,7 +4997,7 @@ function pontoEspelhoPDF(P, emps) {
     // ── Dias
     const body = r.ds.map(d => {
       const futuro = d.iso > hoje;
-      const esperado = d.esc === 'T' ? hd : 0;
+      const esperado = pontoEsperado(d, e);
       // DESC. = jornada do dia quando faltou sem justificativa · EXTRAS = trabalhou em dia de folga/fechado
       const desc = d.situ === 'falta' && !futuro ? esperado : 0;
       const extras = d.situ === 'extra' || d.situ === 'feriadotrab' ? d.trabalhado : 0;
