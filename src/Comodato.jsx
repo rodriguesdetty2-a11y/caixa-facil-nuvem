@@ -414,6 +414,7 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
                       <button style={{ ...miniBtn, background: "#D97706", padding: "6px 10px" }} onClick={() => setModal({ tipo: "venda", id: c.id })} title="Lançar venda deste cliente">💰 Venda</button>
                       {c.aEntregar > 0 && <button style={{ ...miniBtn, background: "#0891B2", padding: "6px 10px" }} onClick={() => setModal({ tipo: "baixa", id: c.id })} title="Dar baixa no gás entregue">🚚 Baixar gás</button>}
                       {c.status !== "devolvido" && <button style={{ ...miniBtn, background: "#059669", padding: "6px 10px" }} onClick={() => setModal({ tipo: "devolucao", id: c.id })}>↩️ Devolução</button>}
+                      {c.status === "devolvido" && <button style={{ ...miniBtn, background: "#4F46E5", padding: "6px 10px" }} onClick={() => setModal({ tipo: "form", copiarDe: c.id })} title="Fazer um novo empréstimo para este cliente, com os mesmos dados">🔁 Emprestar de novo</button>}
                       {c.status !== "devolvido" && <button style={{ ...miniBtn, background: "#16A34A" }} onClick={() => whatsapp(c)} title="WhatsApp: pedir relatório de vendas ou lembrete">💬</button>}
                       <button style={{ ...miniBtn, background: "#DC2626" }} onClick={() => imprimirTermo(c)} title="Termo de comodato (imprimir ou baixar PDF)">🖨️</button>
                       <button style={{ ...miniBtn, background: "#2563EB" }} onClick={() => setModal({ tipo: "form", id: c.id })} title="Editar">✏️</button>
@@ -429,7 +430,7 @@ export default function ComodatoTab({ comodatos = [], setComodatos, empresas = [
       </>}
 
       {modal?.tipo === "form" && (
-        <FormComodato comodatos={comodatos} setComodatos={setComodatos} id={modal.id} currentUser={currentUser} nomesVendedores={nomesVendedores}
+        <FormComodato comodatos={comodatos} setComodatos={setComodatos} id={modal.id} copiarDe={modal.copiarDe} currentUser={currentUser} nomesVendedores={nomesVendedores}
           onFechar={() => setModal(null)} onSalvo={(m, novo) => { setModal(null); avisar(m); if (novo && confirm("Imprimir o termo de comodato agora?")) imprimirTermo(novo); }} />
       )}
       {modal?.tipo === "venda" && (
@@ -466,10 +467,16 @@ function Modal({ titulo, onFechar, children }) {
   );
 }
 
-function FormComodato({ comodatos, setComodatos, id, currentUser, onFechar, onSalvo, nomesVendedores = [] }) {
+function FormComodato({ comodatos, setComodatos, id, copiarDe, currentUser, onFechar, onSalvo, nomesVendedores = [] }) {
   const original = id ? comodatos.find((c) => c.id === id) : null;
+  // "Emprestar de novo": novo comodato já preenchido com o cliente e o produto do que foi devolvido
+  const modelo = !original && copiarDe ? comodatos.find((c) => c.id === copiarDe) : null;
   const [form, setForm] = useState(() => (original ? {
     ...FORM_VAZIO, ...original, quantidade: String(original.quantidade).replace(".", ","),
+  } : modelo ? {
+    ...FORM_VAZIO, produto: modelo.produto || "", quantidade: String(modelo.quantidade || 1).replace(".", ","), unidade: modelo.unidade || "un",
+    cliente: modelo.cliente || "", telefone: modelo.telefone || "", documento: modelo.documento || "", endereco: modelo.endereco || "",
+    vendedor: modelo.vendedor || "", obs: modelo.obs || "", dataEmprestimo: hojeISO(), previsao: "",
   } : FORM_VAZIO));
   const [erro, setErro] = useState("");
   const campo = (k) => ({ value: form[k] ?? "", onChange: (e) => setForm({ ...form, [k]: e.target.value }) });
@@ -514,7 +521,10 @@ function FormComodato({ comodatos, setComodatos, id, currentUser, onFechar, onSa
   };
 
   return (
-    <Modal titulo={original ? "✏️ Editar Comodato" : "📦 Novo Empréstimo / Comodato"} onFechar={onFechar}>
+    <Modal titulo={original ? "✏️ Editar Comodato" : modelo ? "🔁 Emprestar de novo" : "📦 Novo Empréstimo / Comodato"} onFechar={onFechar}>
+      {modelo && <div style={{ background: "#1E3A8A33", border: "1px solid #3B82F6", borderRadius: 10, padding: "8px 12px", marginBottom: 12, fontSize: 13, color: "#BFDBFE" }}>
+        Novo empréstimo para <b>{modelo.cliente}</b>, com os dados do comodato devolvido. Confira a quantidade, o vendedor e a observação (número de série da máquina) e salve.
+        O comodato antigo continua no histórico (Devolvidos) com as vendas dele.</div>}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
         <div style={{ gridColumn: "1 / -1" }}>
           <label style={labelStyle}>Produto *</label>
