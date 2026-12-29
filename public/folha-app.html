@@ -3632,7 +3632,8 @@ function escFolgasSemana(empId, iso) {
   const E = escalaCfg(), cfg = E.config;
   const abertos = escAbertosOrdem(cfg);
   let extras = (E.padrao[empId]?.folgas || []).filter(d => cfg.diasAbertos.includes(d));
-  if (cfg.rodizio && abertos.length && extras.length) {
+  // folga fixa: sempre no mesmo dia, mesmo com o rodízio ligado
+  if (cfg.rodizio && abertos.length && extras.length && !E.padrao[empId]?.fixa) {
     const sem = Math.round((escParse(escSegunda(iso)) - escParse(escSegunda(cfg.baseRodizio || iso))) / (7 * 864e5));
     extras = extras.map(d => abertos[(((abertos.indexOf(d) + sem) % abertos.length) + abertos.length) % abertos.length]);
   }
@@ -3791,7 +3792,7 @@ function renderEscala() {
               return `<tr class="border-b border-slate-100 dark:border-slate-800">
                 <td class="px-3 py-1.5"><button onclick="escFolgasForm('${e.id}')" class="text-left hover:underline" title="Escolher folgas padrão">
                   <div class="font-semibold text-brand-800 dark:text-white text-xs">${escape(e.name)}</div>
-                  <div class="text-[10px] text-slate-500">${escape(e.cargo||'')}${(E.padrao[e.id]?.folgas||[]).length ? ' · folga ' + (E.padrao[e.id].folgas).map(d => DIAS_CURTO[d]).join('/') + (cfg.rodizio ? ' (rodízio)' : '') : ''}</div></button></td>
+                  <div class="text-[10px] text-slate-500">${escape(e.cargo||'')}${(E.padrao[e.id]?.folgas||[]).length ? (E.padrao[e.id].fixa ? ' · <b class="text-sky-700 dark:text-sky-300">📌 folga fixa ' + (E.padrao[e.id].folgas).map(d => DIAS_CURTO[d]).join('/') + '</b>' : ' · folga ' + escFolgasSemana(e.id, escalaSemana).map(d => DIAS_CURTO[d]).join('/') + (cfg.rodizio ? ' (rodízio)' : '')) : ''}</div></button></td>
                 ${dias.map(iso => celula(e, iso)).join('')}
                 <td class="px-2 text-center"><span class="px-2 py-1 rounded-full text-xs font-bold ${ok ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'}">${trab}${ok ? '' : ' ⚠️'}</span></td>
               </tr>`; };
@@ -3879,7 +3880,7 @@ function escGerarAuto() {
   const nTrocas = Object.keys(E.ajustes).filter(iso => iso >= escalaSemana).reduce((n, iso) => n + Object.keys(E.ajustes[iso]).filter(id => idsSet.has(id)).length, 0);
   openModal({
     title: '🪄 Gerar folgas automático',
-    body: `<p class="text-sm text-slate-700 dark:text-slate-200">${escGrupo !== 'todos' ? '<b>Grupo ' + escape(grupoNome(escGrupo)) + '</b>: ' : ''}Gerar as folgas de <b>${emps.length}</b> funcionário(s), distribuindo igualmente nos dias${escGrupo === 'todos' ? ' (equilibra dentro de cada grupo)' : ''}: <b>${extras} folga(s)</b> por pessoa${cfg.diasAbertos.length < 7 ? ', além do dia fechado' : ''}. Isso troca as folgas padrão atuais.</p>
+    body: `<p class="text-sm text-slate-700 dark:text-slate-200">${escGrupo !== 'todos' ? '<b>Grupo ' + escape(grupoNome(escGrupo)) + '</b>: ' : ''}Gerar as folgas de <b>${emps.filter(e => !E.padrao[e.id]?.fixa).length}</b> funcionário(s)${emps.some(e => E.padrao[e.id]?.fixa) ? ` (quem tem <b>📌 folga fixa</b> não muda: ${emps.filter(e => E.padrao[e.id]?.fixa).map(e => escape(e.name.split(' ')[0])).join(', ')})` : ''}, distribuindo igualmente nos dias${escGrupo === 'todos' ? ' (equilibra dentro de cada grupo)' : ''}: <b>${extras} folga(s)</b> por pessoa${cfg.diasAbertos.length < 7 ? ', além do dia fechado' : ''}. Isso troca as folgas padrão atuais.</p>
       <label class="mt-4 flex items-start gap-2 text-sm text-slate-700 dark:text-slate-200 cursor-pointer p-2 rounded-lg border border-violet-300 bg-violet-50 dark:bg-violet-900/20">
         <input id="escGerLimpar" type="checkbox" class="mt-0.5 w-4 h-4" checked>
         <span><b>Apagar também as trocas feitas à mão (•)</b> desta semana em diante${nTrocas ? ` — <b>${nTrocas}</b> troca(s)` : ''}.<br><span class="text-xs text-slate-500">Se deixar desmarcado, as células com borda roxa continuam como estão e a folga nova pode não aparecer nelas.</span></span>
@@ -3891,7 +3892,12 @@ function escGerarAuto() {
     const limpar = document.getElementById('escGerLimpar').checked;
     const contPorGrupo = {};
     const idxPorGrupo = {};
-    emps.forEach((e) => {
+    emps.filter(e => E.padrao[e.id]?.fixa).forEach((e) => {
+      const g = grupoDe(e);
+      const cont = contPorGrupo[g] = contPorGrupo[g] || Object.fromEntries(lista.map(d => [d, 0]));
+      (E.padrao[e.id].folgas || []).forEach(d => { if (d in cont) cont[d]++; });
+    });
+    emps.filter(e => !E.padrao[e.id]?.fixa).forEach((e) => {
       const g = grupoDe(e);
       const cont = contPorGrupo[g] = contPorGrupo[g] || Object.fromEntries(lista.map(d => [d, 0]));
       const i = idxPorGrupo[g] = (idxPorGrupo[g] ?? -1) + 1;
@@ -3920,13 +3926,20 @@ function escFolgasForm(empId) {
     title: `Folgas — ${escape(emp.name)}`,
     body: `
       <label class="flex items-center gap-2 mb-4 text-sm"><input id="escPart" type="checkbox" ${p.participa !== false ? 'checked' : ''} class="w-4 h-4"> Participa da escala</label>
+      <div class="grid grid-cols-2 gap-2 mb-4">
+        <label class="flex items-start gap-2 p-3 rounded-xl border-2 cursor-pointer text-sm has-[:checked]:border-violet-500 has-[:checked]:bg-violet-50 dark:has-[:checked]:bg-violet-900/20 border-slate-200 dark:border-slate-700">
+          <input type="radio" name="escTipoFolga" value="rodizio" class="mt-1" ${!p.fixa ? 'checked' : ''}><span><b>🔄 ${cfg.rodizio ? 'Rodízio' : 'Normal'}</b><br><span class="text-xs text-slate-500">${cfg.rodizio ? 'a folga anda 1 dia a cada semana' : 'segue a escala (pode ser trocada no Gerar automático)'}</span></span></label>
+        <label class="flex items-start gap-2 p-3 rounded-xl border-2 cursor-pointer text-sm has-[:checked]:border-sky-500 has-[:checked]:bg-sky-50 dark:has-[:checked]:bg-sky-900/20 border-slate-200 dark:border-slate-700">
+          <input type="radio" name="escTipoFolga" value="fixa" class="mt-1" ${p.fixa ? 'checked' : ''}><span><b>📌 Folga fixa</b><br><span class="text-xs text-slate-500">sempre no mesmo dia (ex.: toda quinta). O Gerar automático não mexe.</span></span></label>
+      </div>
       <p class="text-sm text-slate-600 dark:text-slate-300 mb-2">Escolha <b>${extras}</b> dia(s) de folga${cfg.diasAbertos.length < 7 ? ' (os dias em que a empresa não abre já contam como folga)' : ''}:</p>
       <div class="grid grid-cols-4 sm:grid-cols-7 gap-2">
-        ${[1,2,3,4,5,6,0].map(d => { const fechado = !cfg.diasAbertos.includes(d);
+        ${(() => { const atuais = p.fixa ? (p.folgas || []) : escFolgasSemana(empId, escalaSemana);
+          return [1,2,3,4,5,6,0].map(d => { const fechado = !cfg.diasAbertos.includes(d);
           return `<label class="flex flex-col items-center gap-1 p-2 rounded-lg border ${fechado ? 'opacity-50' : 'cursor-pointer'} border-slate-200 dark:border-slate-700 text-xs font-semibold">
-            ${DIAS_CURTO[d]}<input type="checkbox" class="escDia w-4 h-4" value="${d}" ${fechado ? 'checked disabled' : (p.folgas || []).includes(d) ? 'checked' : ''}>${fechado ? '<span class="text-[9px]">fechado</span>' : ''}</label>`; }).join('')}
+            ${DIAS_CURTO[d]}<input type="checkbox" class="escDia w-4 h-4" value="${d}" ${fechado ? 'checked disabled' : atuais.includes(d) ? 'checked' : ''}>${fechado ? '<span class="text-[9px]">fechado</span>' : ''}</label>`; }).join(''); })()}
       </div>
-      ${cfg.rodizio ? `<p class="text-[11px] text-slate-500 mt-3">Rodízio ligado: a folga escolhida vale para a semana de ${fmtDate(cfg.baseRodizio)} e anda 1 dia a cada semana.</p>` : ''}
+      ${cfg.rodizio ? `<p class="text-[11px] text-slate-500 mt-3">No rodízio, o dia marcado vale para a semana que está na tela (${fmtDate(escalaSemana)}) e anda 1 dia a cada semana. Na folga fixa, fica sempre nesse dia.</p>` : ''}
     `,
     footer: `
       <button class="px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-sm font-semibold" onclick="closeModal()">Cancelar</button>
@@ -3937,8 +3950,9 @@ function escFolgasForm(empId) {
     const participa = document.getElementById('escPart').checked;
     const folgas = [...document.querySelectorAll('.escDia:checked:not(:disabled)')].map(i => Number(i.value));
     if (participa && folgas.length !== extras) { toast(`Escolha exatamente ${extras} dia(s) de folga`, 'error'); return; }
-    E.padrao[empId] = { participa, folgas };
-    if (cfg.rodizio) {
+    const fixa = document.querySelector('input[name="escTipoFolga"]:checked')?.value === 'fixa';
+    E.padrao[empId] = { participa, folgas, fixa };
+    if (cfg.rodizio && !fixa) {
       // a escolha vale para a semana que está aberta na tela
       const sem = Math.round((escParse(escalaSemana) - escParse(escSegunda(cfg.baseRodizio))) / (7 * 864e5));
       const abertos = escAbertosOrdem(cfg);
