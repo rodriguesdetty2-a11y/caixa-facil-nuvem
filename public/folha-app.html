@@ -4318,7 +4318,7 @@ function pontoCfg() {
   return p;
 }
 const pMin = (hhmm) => { const [h, m] = String(hhmm || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
-const pHHMM = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+const pHHMM = (m) => { const min = Math.round(m); return `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`; };
 const pHoras = (min) => { const s = min < 0 ? '−' : ''; const a = Math.abs(Math.round(min)); return `${s}${Math.floor(a / 60)}h${String(a % 60).padStart(2, '0')}`; };
 const pNorm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -4455,20 +4455,30 @@ function pontoDia(emp, iso) {
   else if (esc === 'F' || esc === 'X' || esc === 'H') situ = 'extra';
   return { batidas: limpas, repetidas: lista.length - limpas.length, min: Math.max(0, min) + abono, trabalhado: Math.max(0, min), almoco, abono, esc, situ, impar, editado, obs: ed.obs || '', just: ed.just || '', feriado: fer ? fer.nome : '', iso, empId: emp.id };
 }
-/* Jornada do dia = carga semanal ÷ dias de trabalho da pessoa NAQUELA semana na escala (feriado conta como dia)
-   (5 dias → 42h ÷ 5 = 8h24 · 6 dias → 42h ÷ 6 = 7h00). Feriado conta como dia da semana, mas a jornada dele é 0. */
-function pontoJornadaDia(emp, iso) {
-  const seg = escSegunda(iso), aj = escalaCfg().ajustes;
-  let n = 0;
+/* Meta da semana e jornada do dia
+   - A semana normal vale a carga semanal (42h), não importa quantas folgas a pessoa tirou:
+     folga a mais (ex.: folgou sexta e sábado) NÃO diminui a meta → fica devendo horas.
+   - Só diminuem a meta: feriado (regra da GP: descanso a mais, a folga continua), férias e antes da admissão/depois de sair.
+     Cada um tira 1 "dia normal" = 42h ÷ dias que a pessoa trabalha na escala padrão (5 dias = 8h24 · 6 dias = 7h00).
+   - A meta é dividida igualmente entre os dias em que ela está escalada (Trabalha ou Folga BH). */
+function pontoSemanaInfo(emp, iso) {
+  const seg = escSegunda(iso), aj = escalaCfg().ajustes, cfg = escalaCfg().config;
+  const carga = pontoCarga(emp.id) * 60;
+  let abertos = 0, fora = 0, trab = 0;
   for (let i = 0; i < 7; i++) {
-    const dia = escAddDias(seg, i), base = escStatusBase(emp, dia, true);
-    if (base === 'FE' || base === 'I') continue;
+    const dia = escAddDias(seg, i), base0 = escStatusBase(emp, dia, true);
+    if (base0 === 'X') continue;
+    abertos++;
+    if (base0 === 'FE' || base0 === 'I' || escFeriado(dia)) { fora++; continue; }
     const st = aj[dia]?.[emp.id] || escStatusBase(emp, dia);
-    // regra da GP: o feriado é um descanso A MAIS (a folga da semana continua) → o feriado sempre tira 1 dia da meta
-    if (st === 'T' || st === 'B' || st === 'H') n++;
+    if (st === 'T' || st === 'B') trab++;
   }
-  return n ? Math.round(pontoCarga(emp.id) * 60 / Math.max(n, 5)) : 0;
+  const normal = abertos - escFolgasSemana(emp.id, seg).length;          // dias de trabalho na escala padrão
+  const diaNormal = Math.round(carga / Math.max(normal, 5));
+  const meta = Math.max(0, carga - fora * diaNormal);
+  return { meta, trab, diaNormal, jornada: trab ? meta / trab : 0 };   // sem arredondar: a soma da semana fecha certinho
 }
+function pontoJornadaDia(emp, iso) { return pontoSemanaInfo(emp, iso).jornada; }
 /* Horas que a pessoa devia fazer no dia (folga BH conta: desconta do banco); feriado = 0 */
 function pontoEsperado(d, emp) {
   if (d.situ === 'semdados' || d.feriado) return 0;
