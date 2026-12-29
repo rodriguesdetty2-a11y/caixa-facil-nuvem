@@ -3736,7 +3736,9 @@ function renderEscala() {
       B:  'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200',
     }[st];
     const fer = escFeriado(iso);
-    const txt = { T: fer ? 'Trabalha 🎉' : 'Trabalha', F: 'FOLGA', X: 'Fechado', FE: 'Férias', I: '—', H: 'Feriado', B: 'Folga BH' }[st];
+    // feriado que caiu na folga da pessoa: mostra as duas coisas
+    const ferNaFolga = st === 'H' && escStatusBase(e, iso, true) === 'F';
+    const txt = { T: fer ? 'Trabalha 🎉' : 'Trabalha', F: 'FOLGA', X: 'Fechado', FE: 'Férias', I: '—', H: ferNaFolga ? 'Feriado + Folga' : 'Feriado', B: 'Folga BH' }[st];
     const clicavel = st !== 'FE' && st !== 'I';
     return `<td class="p-1"><button ${clicavel ? `onclick="escClicar('${e.id}','${iso}')"` : 'disabled'} title="${clicavel ? (fer ? '🎉 ' + escape(fer.nome) + ' — ' : '') + 'Clique para trocar: Trabalha → Folga → Folga BH (banco de horas)' : ''}"
       class="w-full rounded-md px-1 py-2 text-[11px] font-bold ${estilo} ${ajustado ? 'ring-2 ring-violet-500' : ''} ${clicavel ? 'hover:opacity-80' : 'cursor-default'}">${txt}${ajustado ? ' •' : ''}</button></td>`;
@@ -4514,7 +4516,7 @@ function renderPonto() {
     else if (d.situ === 'falta') topo = futuro ? 'Escalado' : 'FALTA';
     else if (d.situ === 'folga') topo = d.esc === 'X' ? 'Fechado' : 'Folga';
     else if (d.situ === 'semdados') topo = iso >= hoje ? 'Escalado' : 'Sem registro';
-    else if (d.situ === 'feriado') topo = '🎉 Feriado';
+    else if (d.situ === 'feriado') topo = escStatusBase(e, iso, true) === 'F' ? '🎉 Feriado + Folga' : '🎉 Feriado';
     else if (d.situ === 'folgabh') topo = 'Folga BH';
     else if (d.situ === 'feriadotrab') topo = '🎉 ' + pHoras(d.min);
     else if (d.situ === 'abonado') topo = (d.just ? (d.just.startsWith('ATESTADO') ? '🩺 Atestado' : '✔️ ' + d.just.charAt(0) + d.just.slice(1).toLowerCase()) : 'Abonado') + (d.abono ? ' ' + pHoras(d.abono) : '');
