@@ -2209,8 +2209,10 @@ const empsTodos = () => state.employees.slice().sort(cmpNome);
 /* Grupos de funcionários (ex.: INTERNO, EXTERNO) — só para organizar escala e relatórios */
 const grupoDe = (e) => String(e?.grupo || '').trim().toUpperCase();
 const GRUPOS_SUGERIDOS = ['INTERNO', 'EXTERNO'];
+/* state.grupos = lista dos grupos criados (pode renomear/excluir). Grupo usado por alguém sempre aparece. */
 function gruposExistentes() {
-  const set = new Set(GRUPOS_SUGERIDOS);
+  if (!Array.isArray(state.grupos)) state.grupos = [...GRUPOS_SUGERIDOS];
+  const set = new Set(state.grupos.map(g => String(g).trim().toUpperCase()).filter(Boolean));
   state.employees.forEach(e => { if (grupoDe(e)) set.add(grupoDe(e)); });
   return Array.from(set).sort((a, b) => a.localeCompare(b));
 }
@@ -4185,9 +4187,12 @@ function rerenderAtual() {
 }
 window.feriadosForm = feriadosForm; window.feriadoAbre = feriadoAbre; window.feriadoLigar = feriadoLigar; window.feriadoExcluir = feriadoExcluir; window.rerenderAtual = rerenderAtual;
 
-function escGruposForm() {
+function escGruposForm(pendente) {
   const emps = empsOrdenados();
   const gs = gruposExistentes();
+  pendente = pendente || {};
+  const grupoAtual = (e) => (e.id in pendente ? pendente[e.id] : grupoDe(e));
+  const qtd = (g) => emps.filter(e => grupoAtual(e) === g).length;
   const opts = (atual) => `<option value="">— sem grupo —</option>` + gs.map(g => `<option value="${escape(g)}" ${g === atual ? 'selected' : ''}>${escape(g)}</option>`).join('');
   openModal({
     title: 'Grupos de funcionários',
@@ -4197,6 +4202,16 @@ function escGruposForm() {
         <input id="grpNovo" placeholder="Criar grupo novo (ex.: MOTORISTAS)" class="${inp()}">
         <button type="button" id="grpAdd" class="px-3 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold whitespace-nowrap">+ Criar</button>
       </div>
+      <details class="mb-4 rounded-xl border border-violet-200 dark:border-violet-800 bg-violet-50/60 dark:bg-violet-900/10" ${pendente.__abrir ? 'open' : ''}>
+        <summary class="cursor-pointer px-3 py-2 text-sm font-bold text-violet-800 dark:text-violet-200">✏️ Editar grupos (renomear / excluir)</summary>
+        <div class="px-3 pb-3 space-y-1">
+          ${gs.map(g => `<div class="flex items-center gap-2 py-1 border-t border-violet-100 dark:border-violet-900">
+            <span class="flex-1 text-sm font-semibold">${escape(g)} <span class="text-xs font-normal text-slate-500">(${qtd(g)} pessoa${qtd(g) === 1 ? '' : 's'})</span></span>
+            <button type="button" data-ren="${escape(g)}" class="grpRen px-2 py-1 rounded bg-blue-600 text-white text-xs font-semibold">✏️ Renomear</button>
+            <button type="button" data-del="${escape(g)}" class="grpDel px-2 py-1 rounded bg-red-600 text-white text-xs font-semibold">🗑️ Excluir</button>
+          </div>`).join('') || '<div class="text-xs text-slate-500 py-2">Nenhum grupo.</div>'}
+        </div>
+      </details>
       <div class="flex flex-wrap gap-2 mb-3 text-xs" id="grpRapido">
         <span class="text-slate-500 self-center">Marcar todos como:</span>
         ${gs.map(g => `<button type="button" data-g="${escape(g)}" class="grpTodos px-2 py-1 rounded bg-slate-200 dark:bg-slate-700 font-semibold">${escape(g)}</button>`).join('')}
@@ -4204,7 +4219,7 @@ function escGruposForm() {
       <div class="space-y-1 max-h-[50vh] overflow-y-auto">
         ${emps.map(e => `<div class="flex items-center justify-between gap-2 py-1 border-b border-slate-100 dark:border-slate-800">
           <div class="min-w-0"><div class="text-sm font-semibold truncate">${escape(e.name)}</div><div class="text-[11px] text-slate-500">${escape(e.cargo||'')}</div></div>
-          <select data-emp="${e.id}" class="grpSel ${inp()} !w-40">${opts(grupoDe(e))}</select>
+          <select data-emp="${e.id}" class="grpSel ${inp()} !w-40">${opts(grupoAtual(e))}</select>
         </div>`).join('')}
       </div>
     `,
@@ -4213,9 +4228,39 @@ function escGruposForm() {
       <button id="grpOk" class="px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold">Salvar</button>
     `
   });
+  // guarda o que já foi escolhido nas listas antes de redesenhar a janela
+  const lerPendente = () => { const pd = {}; document.querySelectorAll('.grpSel').forEach(sel => { pd[sel.dataset.emp] = sel.value; }); return pd; };
+  document.querySelectorAll('.grpRen').forEach(b => b.addEventListener('click', () => {
+    const velho = b.dataset.ren;
+    const novo = String(prompt(`Novo nome para o grupo ${velho}:`, velho) || '').trim().toUpperCase();
+    if (!novo || novo === velho) return;
+    const pd = lerPendente();
+    Object.keys(pd).forEach(id => { if (pd[id] === velho) pd[id] = novo; });
+    state.employees.forEach(e => { if (grupoDe(e) === velho) e.grupo = novo; });   // inclui inativos
+    state.grupos = gruposExistentes().map(g => g === velho ? novo : g).filter((g, i, a) => a.indexOf(g) === i);
+    if (escGrupo === velho) escGrupo = novo;
+    if (pontoGrupo === velho) pontoGrupo = novo;
+    persist(); toast(`Grupo ${velho} agora é ${novo}`, 'success');
+    escGruposForm({ ...pd, __abrir: true });
+  }));
+  document.querySelectorAll('.grpDel').forEach(b => b.addEventListener('click', () => {
+    const g = b.dataset.del;
+    const pd = lerPendente();
+    const n = state.employees.filter(e => grupoDe(e) === g).length;
+    if (n && !confirm(`Excluir o grupo ${g}? ${n} pessoa(s) ficam SEM GRUPO.`)) return;
+    Object.keys(pd).forEach(id => { if (pd[id] === g) pd[id] = ''; });
+    state.employees.forEach(e => { if (grupoDe(e) === g) e.grupo = ''; });
+    state.grupos = gruposExistentes().filter(x => x !== g);
+    if (escGrupo === g) escGrupo = 'todos';
+    if (pontoGrupo === g) pontoGrupo = 'todos';
+    persist(); toast(`Grupo ${g} excluído`, 'success');
+    escGruposForm({ ...pd, __abrir: true });
+  }));
   document.getElementById('grpAdd').addEventListener('click', () => {
     const g = document.getElementById('grpNovo').value.trim().toUpperCase();
     if (!g) return;
+    if (!Array.isArray(state.grupos)) state.grupos = gruposExistentes();
+    if (!state.grupos.includes(g)) state.grupos.push(g);
     document.querySelectorAll('.grpSel').forEach(sel => { if (![...sel.options].some(o => o.value === g)) sel.add(new Option(g, g)); });
     const b = document.createElement('button'); b.type = 'button'; b.className = 'grpTodos px-2 py-1 rounded bg-slate-200 dark:bg-slate-700 font-semibold'; b.dataset.g = g; b.textContent = g;
     document.getElementById('grpRapido').appendChild(b);
@@ -4231,6 +4276,7 @@ function escGruposForm() {
       const e = state.employees.find(x => x.id === sel.dataset.emp);
       if (e) e.grupo = sel.value;
     });
+    state.grupos = gruposExistentes();
     persist(); closeModal();
     if (location.hash === '#/funcionarios') renderFuncionarios(); else renderEscala();
     toast('Grupos salvos', 'success');
