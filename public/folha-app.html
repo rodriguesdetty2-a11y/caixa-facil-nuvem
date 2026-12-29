@@ -3737,7 +3737,7 @@ function renderEscala() {
     }[st];
     const fer = escFeriado(iso);
     // feriado que caiu na folga da pessoa: mostra as duas coisas
-    const ferNaFolga = st === 'H' && escStatusBase(e, iso, true) === 'F';
+    const ferNaFolga = false;   // regra B: feriado é descanso a mais; a folga que cai nele não é reposta
     const txt = { T: fer ? 'Trabalha 🎉' : 'Trabalha', F: 'FOLGA', X: 'Fechado', FE: 'Férias', I: '—', H: ferNaFolga ? 'Feriado + Folga' : 'Feriado', B: 'Folga BH' }[st];
     const clicavel = st !== 'FE' && st !== 'I';
     return `<td class="p-1"><button ${clicavel ? `onclick="escClicar('${e.id}','${iso}')"` : 'disabled'} title="${clicavel ? (fer ? '🎉 ' + escape(fer.nome) + ' — ' : '') + 'Clique para trocar: Trabalha → Folga → Folga BH (banco de horas)' : ''}"
@@ -4455,7 +4455,7 @@ function pontoDia(emp, iso) {
   else if (esc === 'F' || esc === 'X' || esc === 'H') situ = 'extra';
   return { batidas: limpas, repetidas: lista.length - limpas.length, min: Math.max(0, min) + abono, trabalhado: Math.max(0, min), almoco, abono, esc, situ, impar, editado, obs: ed.obs || '', just: ed.just || '', feriado: fer ? fer.nome : '', iso, empId: emp.id };
 }
-/* Jornada do dia = carga semanal ÷ dias de trabalho da pessoa NAQUELA semana na escala
+/* Jornada do dia = carga semanal ÷ dias de trabalho da pessoa NAQUELA semana na escala (feriado conta como dia)
    (5 dias → 42h ÷ 5 = 8h24 · 6 dias → 42h ÷ 6 = 7h00). Feriado conta como dia da semana, mas a jornada dele é 0. */
 function pontoJornadaDia(emp, iso) {
   const seg = escSegunda(iso), aj = escalaCfg().ajustes;
@@ -4463,8 +4463,9 @@ function pontoJornadaDia(emp, iso) {
   for (let i = 0; i < 7; i++) {
     const dia = escAddDias(seg, i), base = escStatusBase(emp, dia, true);
     if (base === 'FE' || base === 'I') continue;
-    const st = aj[dia]?.[emp.id] || base;
-    if (st === 'T' || st === 'B' || (st === 'H' && base === 'T')) n++;
+    const st = aj[dia]?.[emp.id] || escStatusBase(emp, dia);
+    // regra da GP: o feriado é um descanso A MAIS (a folga da semana continua) → o feriado sempre tira 1 dia da meta
+    if (st === 'T' || st === 'B' || st === 'H') n++;
   }
   return n ? Math.round(pontoCarga(emp.id) * 60 / Math.max(n, 5)) : 0;
 }
@@ -4516,7 +4517,7 @@ function renderPonto() {
     else if (d.situ === 'falta') topo = futuro ? 'Escalado' : 'FALTA';
     else if (d.situ === 'folga') topo = d.esc === 'X' ? 'Fechado' : 'Folga';
     else if (d.situ === 'semdados') topo = iso >= hoje ? 'Escalado' : 'Sem registro';
-    else if (d.situ === 'feriado') topo = escStatusBase(e, iso, true) === 'F' ? '🎉 Feriado + Folga' : '🎉 Feriado';
+    else if (d.situ === 'feriado') topo = '🎉 Feriado';
     else if (d.situ === 'folgabh') topo = 'Folga BH';
     else if (d.situ === 'feriadotrab') topo = '🎉 ' + pHoras(d.min);
     else if (d.situ === 'abonado') topo = (d.just ? (d.just.startsWith('ATESTADO') ? '🩺 Atestado' : '✔️ ' + d.just.charAt(0) + d.just.slice(1).toLowerCase()) : 'Abonado') + (d.abono ? ' ' + pHoras(d.abono) : '');
